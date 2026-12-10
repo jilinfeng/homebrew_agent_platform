@@ -24,4 +24,10 @@ jobs:
       - run: npm test
       - run: npm run build:web
       - run: docker compose --profile smoke --profile web config --quiet
+      - name: Validate release Compose configuration
+        env:
+          WORKBENCH_RELEASE_IMAGE: ghcr.io/example/workbench
+          WORKBENCH_RELEASE_TAG: v0.0.0
+          P3_SANDBOX_HOST_SPOOL: /tmp/workbench-sandbox
+        run: docker compose -f compose.yaml -f compose.artifacts.yaml -f compose.release.yaml -f compose.sandbox.yaml --profile smoke --profile web config --quiet
       - run: docker compose --profile smoke build pi-worker

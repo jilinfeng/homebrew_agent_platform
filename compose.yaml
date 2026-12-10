@@ -7,6 +7,7 @@ x-workbench-database: &workbench-database
 x-workbench-auth: &workbench-auth
   <<: *workbench-database
   BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://127.0.0.1:3000}
+  WORKBENCH_ADDITIONAL_ORIGIN: ${WORKBENCH_ADDITIONAL_ORIGIN:-}
   BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
   P3_CREDENTIAL_SECRET: ${P3_CREDENTIAL_SECRET:-}
 
@@ -94,6 +95,7 @@ services:
       <<: *workbench-auth
       P1_ARTIFACT_DIR: /app/.p1-artifacts
       P1_ARTIFACT_ACCEL: ${P1_ARTIFACT_ACCEL:-0}
+      WORKBENCH_MODEL_IDS: ${WORKBENCH_MODEL_IDS:-}
     ports:
       - "127.0.0.1:${WEB_PORT:-3000}:3000"
     volumes:

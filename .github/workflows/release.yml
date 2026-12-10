@@ -1,9 +1,16 @@
-name: Release Worker Image
+name: Release Workbench Images
 
 on:
   push:
     tags:
       - "v*"
+
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing vX.Y.Z tag reachable from main
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -12,25 +19,60 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          ref: ${{ env.RELEASE_TAG }}
       - name: Validate release tag
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          revision="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          test "$(git rev-parse HEAD)" = "$revision"
+          git merge-base --is-ancestor "$revision" origin/main
+          printf 'RELEASE_REVISION=%s\n' "$revision" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
-      - name: Publish versioned amd64 image
+      - name: Build and bundle versioned amd64 images
+        run: |
+          prefix="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version="$RELEASE_TAG"
+          revision="org.opencontainers.image.revision=$RELEASE_REVISION"
+          source="org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          docker build --platform linux/amd64 --target pi-worker --label "$revision" --label "$source" -t "$prefix-worker:$version" .
+          docker build --platform linux/amd64 --target workbench-worker --label "$revision" --label "$source" -t "$prefix-workbench:$version" .
+          docker build --platform linux/amd64 --target web --label "$revision" --label "$source" -t "$prefix-web:$version" .
+          docker build --platform linux/amd64 --label "$revision" --label "$source" -t "$prefix-sandbox:$version" sandbox
+          images=("$prefix-worker:$version" "$prefix-workbench:$version" "$prefix-web:$version" "$prefix-sandbox:$version")
+          mkdir release
+          docker image inspect --format '{{index .RepoTags 0}} {{.Id}} {{.Architecture}}' "${images[@]}" > release/images.txt
+          printf '%s\n' "$RELEASE_REVISION" > release/revision.txt
+          docker save "${images[@]}" | gzip -1 > release/workbench-amd64.tar.gz
+          (cd release && sha256sum workbench-amd64.tar.gz images.txt revision.txt > SHA256SUMS)
+      - name: Upload image bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: workbench-amd64-${{ env.RELEASE_TAG }}
+          path: release/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish the versioned images to GHCR
+        continue-on-error: true
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}-worker:${GITHUB_REF_NAME}"
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker build --platform linux/amd64 --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" --tag "$IMAGE" .
-          docker push "$IMAGE"
+          while read -r image _; do
+            if ! docker push "$image"; then
+              echo "::warning::Could not push $image to GHCR. The verified Actions image bundle is available."
+              exit 1
+            fi
+          done < release/images.txt

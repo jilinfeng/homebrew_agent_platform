@@ -1,5 +1,8 @@
 import Workbench from "./workbench.jsx";
 
+export const dynamic = "force-dynamic";
+
 export default function Page() {
-  return <Workbench />;
+  const configuredModels = process.env.WORKBENCH_MODEL_IDS?.split(",").map((id) => id.trim()) ?? [];
+  return <Workbench configuredModels={configuredModels} />;
 }

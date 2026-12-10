@@ -6,14 +6,62 @@
 | `release/<版本>` | `develop` | `main` 和 `develop` |
 | `hotfix/<版本>` | `main` | `main` 和 `develop` |
 
-`main` 保存生产发布提交，`develop` 保存当前集成状态。日常变更和上线分支都走 PR。使用支持分支保护的 GitHub 套餐时，为两个长期分支启用 PR 和 `CI / verify` 门槛。单人仓库审核 PR 差异后合并。
+`main` 保存发布提交，`develop` 保存当前集成状态。功能和发布均经 PR 验证合并。首个人版为 `v0.1.0`，包括聊天与文件交付、定时简报、Skill、Context7、记忆和经过沙箱预检的登记脚本。账户由管理员创建。
 
-## 发布与回滚
+## 发布镜像与部署
 
-1. 从 `develop` 创建 `release/<版本>`，准备版本号和发布记录。在目标环境完成 P0 及当前版本要求的验收。
-2. 通过 PR 把发布分支合入 `main`。在实际发布提交打 `vX.Y.Z` 标签，再将发布分支同步回 `develop`。热修复用相同的版本标签流程。
-3. GitHub Actions 校验标签可追溯到 `main`，执行测试，然后推送版本化的 Linux amd64 Worker 镜像到 GHCR。部署机使用仓库私有访问凭据拉取对应镜像。现阶段镜像提供 P0 一次性冒烟任务。
-4. 部署前保存当前镜像标签和数据库备份。部署机检出本次发布标签并设置 `PI_WORKER_IMAGE=ghcr.io/<owner>/<repo>-worker:vX.Y.Z`，执行 `docker compose --profile smoke pull pi-worker` 和 `docker compose up -d --wait postgres`，再用 `docker compose run --rm --pull never pi-worker deepseek` 等命令复验。
-5. 镜像故障时切回上一个可用标签。接入数据库迁移后，在发布前验证向后兼容和恢复路径，再将 Web、常驻 Worker 和迁移步骤加入发布操作。
+1. 从 `develop` 建发布分支，在 x86 目标机用隔离 Compose 项目验收。经 PR 合入 `main` 后，在实际合并提交打 `vX.Y.Z` 标签，再将发布变更同步到 `develop`。
+2. GitHub Actions 验证标签沿 `main` 可达，执行自动测试，构建 Web、常驻 Worker、冒烟 Worker 和 Bubblewrap 沙箱的 Linux amd64 镜像，并推送 GHCR。工作流同时保存镜像包、镜像 ID 和代码提交。部署机优先按发布记录中的 GHCR 摘要拉取四个版本镜像，也可使用有权访问仓库的客户端执行 `gh run download <RUN_ID> -n workbench-amd64-vX.Y.Z`，再传送镜像包到部署机。
+3. 使用镜像包时，在镜像包目录运行 `sha256sum -c SHA256SUMS` 和 `docker load -i workbench-amd64.tar.gz`。将标签的源码检出到独立版本目录，确认 `revision.txt` 与该标签的提交一致，加载后的镜像与 `images.txt` 一致。
+4. 镜像发布工作流可针对已存在的标签手动补跑，重新生成时使用该标签对应的提交。部署机使用独立的 `production.env`，文件权限设为 `0600`。配置 PostgreSQL 密码、登录密钥、模型凭据、`WORKBENCH_RELEASE_IMAGE` 和 `WORKBENCH_RELEASE_TAG`。局域网服务把 `WORKBENCH_BIND_HOST` 设为主机 LAN IP，`BETTER_AUTH_URL` 设为客户端使用的完整 HTTP 地址和端口。Nginx 是唯一绑定该地址的服务。需要同时从另一条私有网络访问时，增加 `-f compose.additional-interface.yaml`，并为该地址分别配置 `WORKBENCH_ADDITIONAL_BIND_HOST` 和 `WORKBENCH_ADDITIONAL_ORIGIN`。设置 `WORKBENCH_MODEL_IDS` 控制工作台显示的模型，首项用于新对话。
+5. 在验证过的 x86 主机上，使用随标签发布的 `-sandbox` 镜像和 `sandbox/supervisor.py` 运行预检，然后启动宿主监督程序。用 `--setenv=P3_RUNNER_IMAGE=…` 给 systemd 单元传入版本化镜像名。启用脚本时增加 `-f compose.sandbox.yaml` 并设置 `P3_SANDBOX_HOST_SPOOL`。 [脚本环境与预检](p3-capabilities.md)
 
-生产数据库卷与应用版本独立管理。Compose 跨版本升级前保留业务数据，执行发布和回滚时使用同一个 Compose 项目名。
+从版本目录执行以下命令。用该环境固定的项目名和环境文件路径替换示例值，升级前先完成下一节备份。
+
+```sh
+workbench() {
+  docker compose --env-file ../../production.env -p homebrew-agent-workshop \
+    -f compose.yaml -f compose.artifacts.yaml -f compose.release.yaml \
+    --profile web "$@"
+}
+
+workbench up -d --wait postgres
+workbench run --rm --no-deps migrate migrate
+workbench up -d --no-build
+```
+
+升级时先停止 Web 和 Worker，再执行迁移。确认迁移退出码为 0 后启动服务，并检查登录、聊天和下载。反向代理容器在 Web 重建后重启，以重新解析 Web 服务地址。账号创建使用 `workbench run --rm --no-deps -T migrate create-account <邮箱>`，从标准输入传入密码。
+
+## 备份、恢复与回滚
+
+升级前记录正在运行的镜像 ID 和发布标签。停止 Web 和 Worker，保持 PostgreSQL 运行，在同一个停写窗口备份数据库、工作区和产物。数据库用 `pg_dump -Fc`，工作区卷覆盖会话 JSONL、上传文件及旧报告文件，产物卷保存已发布的文件。备份保存在访问受限的独立目录，并生成 SHA-256 校验文件。
+
+```sh
+umask 077
+mkdir -p "$backup"
+workbench stop web worker
+workbench exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+  > "$backup/postgres.dump"
+project=homebrew-agent-workshop
+for volume in workspace-data artifact-data; do
+  docker run --rm --user 0:0 --entrypoint tar \
+    -v "${project}_${volume}:/data:ro" node:22.22.0-bookworm-slim \
+    -C /data -czf - . > "$backup/$volume.tar.gz"
+done
+(cd "$backup" && sha256sum postgres.dump workspace-data.tar.gz artifact-data.tar.gz > SHA256SUMS)
+workbench start worker web
+workbench restart nginx
+```
+
+恢复演练使用独立 Compose 项目、新数据库和新数据卷。核对备份校验值，通过 `pg_restore --exit-on-error --no-owner` 导入空数据库，再将两个压缩包分别解到对应空卷，保留其中原有的数字 UID 和 GID。启动指定版本，实际打开旧会话并下载工作区文件和产物，确认记录与文件配对。
+
+应用回滚优先切回上一个兼容的数据版本和已记录的镜像。如果旧应用不能使用已迁移的数据库，在独立卷中恢复同一时间点的三个备份，复验后再切换入口。保留当前卷和切换前的安全快照，便于重新上线。首次发布没有历史标签时，可以停止新入口并保留卷，必要时再从验证过的备份重建。
+
+## v0.1.0 发布验收
+
+2026 年 12 月 10 日，按提交 385eee6 在 x86 Linux 主机部署 v0.1.0。GHCR 四个镜像的摘要与生产加载结果已核对。镜像摘要、镜像 ID 和提交记录见 [GitHub Release](https://github.com/jilinfeng/homebrew_agent_workshop/releases/tag/v0.1.0)。 [GitHub Actions 镜像构建](https://github.com/jilinfeng/homebrew_agent_workshop/actions/runs/48535647851)
+
+- 升级演练从旧库迁移简报。将 PostgreSQL、工作区和产物卷的备份导入独立 Compose 项目，核对原下载地址、会话及 JSONL、工作区文件和产物校验值。
+- 生产入口使用两个私网地址的 HTTP，均已验证登录。通过 iPhone WebKit 配置独立登录，打开 HTML 预览并验证下载内容。
+- 实际 DeepSeek 和 GLM 对话分别完成 Search、Fetch 和 HTML 交付，工具日志记录了 7 和 4 次有正文的读取。两份简报均包含 XAU/USD、Au99.99 行情口径和来源地址。沙箱预检后，登记脚本从生产任务入口发布 Markdown，退出码为 0。
+- 完成首份生产快照并校验 PostgreSQL、工作区及产物卷。服务重启后继续提供登录和下载。
