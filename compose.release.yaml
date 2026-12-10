@@ -10,6 +10,7 @@ services:
   worker:
     image: ${WORKBENCH_RELEASE_IMAGE:?Set the release image prefix}-workbench:${WORKBENCH_RELEASE_TAG:?Set the release tag}
   web:
+    restart: unless-stopped
     build: !reset null
     image: ${WORKBENCH_RELEASE_IMAGE:?Set the release image prefix}-web:${WORKBENCH_RELEASE_TAG:?Set the release tag}
     pull_policy: never
