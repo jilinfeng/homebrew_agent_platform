@@ -17,7 +17,7 @@ import { ArtifactCards, ArtifactDialog } from "./artifacts.jsx";
 const localeKey = "agent-workbench:locale";
 const previewKey = "home-agent-workbench:v1";
 const activeStatuses = ["queued", "running"];
-const models = [
+const modelLabels = [
   ["deepseek", "DeepSeek Flash"],
   ["glm", "GLM-5.3-Flash"],
   ["qwen", "Qwen"],
@@ -126,7 +126,7 @@ function SearchDialog({ onClose, onSelect, locale, copy }) {
   );
 }
 
-function Composer({ draft, inputRef, generating, busy, model, onModel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy }) {
+function Composer({ draft, inputRef, generating, busy, model, models, onModel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy }) {
   return (
     <form className="composer" onSubmit={onSend}>
       <textarea
@@ -297,13 +297,16 @@ function SourceLink({ href, children }) {
 
 const markdownComponents = { a: SourceLink, img: ({ alt }) => alt };
 
-export default function Workbench() {
+export default function Workbench({ configuredModels = [] }) {
+  const configured = [...new Set(configuredModels)].flatMap((id) => modelLabels.filter(([name]) => id === name));
+  const models = configured.length ? configured : modelLabels;
+  const defaultModel = configured.at(0)?.[0] ?? "qwen";
   const [locale, setLocale] = useState(defaultLocale);
   const [account, setAccount] = useState(undefined);
   const [chats, setChats] = useState([]);
   const [current, setCurrent] = useState(null);
   const [activeId, setActiveId] = useState(null);
-  const [model, setModel] = useState("qwen");
+  const [model, setModel] = useState(defaultModel);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
@@ -418,7 +421,8 @@ export default function Workbench() {
           const known = new Map(visible.runs.map((run) => [run.id, run]));
           return { ...chat, runs: chat.runs.map((run) => (known.get(run.id)?.seq > run.seq ? known.get(run.id) : run)) };
         });
-        setModel(chat.runs.at(-1)?.model || "qwen");
+        const savedModel = chat.runs.at(-1)?.model;
+        setModel(models.some(([id]) => id === savedModel) ? savedModel : defaultModel);
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
@@ -577,7 +581,7 @@ export default function Workbench() {
   if (!account) return <SignIn copy={copy} onToggle={toggleLanguage} onSignIn={loadAccount} />;
 
   const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)}
-    busy={sending || Boolean(activeRun) || Boolean(activeId && !current)} model={model} onModel={setModel}
+    busy={sending || Boolean(activeRun) || Boolean(activeId && !current)} model={model} models={models} onModel={setModel}
     onDraft={setDraft} onSend={send} onStop={stop} copy={copy} skills={capabilities?.skills ?? []}
     skillVersionId={skillVersionId} onSkill={setSkillVersionId} skillCopy={skillCopy} />;
 

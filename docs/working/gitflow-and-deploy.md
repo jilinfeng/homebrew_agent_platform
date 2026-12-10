@@ -13,7 +13,7 @@
 1. 从 `develop` 建发布分支，在 x86 目标机用隔离 Compose 项目验收。经 PR 合入 `main` 后，在实际合并提交打 `vX.Y.Z` 标签，再将发布变更同步到 `develop`。
 2. GitHub Actions 验证标签沿 `main` 可达，执行自动测试，构建 Web、常驻 Worker、冒烟 Worker 和 Bubblewrap 沙箱的 Linux amd64 镜像，并推送 GHCR。工作流同时保存镜像包、镜像 ID 和代码提交。部署机可用已授权的 GHCR 登录拉取四个版本镜像，也可使用有权访问仓库的客户端执行 `gh run download <RUN_ID> -n workbench-amd64-vX.Y.Z`，再传送镜像包到部署机。
 3. 在镜像包目录运行 `sha256sum -c SHA256SUMS` 和 `docker load -i workbench-amd64.tar.gz`。将标签的源码检出到独立版本目录，确认 `revision.txt` 与该标签的提交一致，加载后的镜像与 `images.txt` 一致。
-4. 部署机使用独立的 `production.env`，文件权限设为 `0600`。配置 PostgreSQL 密码、登录密钥、模型凭据、`WORKBENCH_RELEASE_IMAGE` 和 `WORKBENCH_RELEASE_TAG`。局域网服务把 `WORKBENCH_BIND_HOST` 设为主机 LAN IP，`BETTER_AUTH_URL` 设为客户端使用的完整 HTTP 地址和端口。Nginx 是唯一绑定该地址的服务。需要同时从另一条私有网络访问时，增加 `-f compose.additional-interface.yaml`，并为该地址分别配置 `WORKBENCH_ADDITIONAL_BIND_HOST` 和 `WORKBENCH_ADDITIONAL_ORIGIN`。
+4. 部署机使用独立的 `production.env`，文件权限设为 `0600`。配置 PostgreSQL 密码、登录密钥、模型凭据、`WORKBENCH_RELEASE_IMAGE` 和 `WORKBENCH_RELEASE_TAG`。局域网服务把 `WORKBENCH_BIND_HOST` 设为主机 LAN IP，`BETTER_AUTH_URL` 设为客户端使用的完整 HTTP 地址和端口。Nginx 是唯一绑定该地址的服务。需要同时从另一条私有网络访问时，增加 `-f compose.additional-interface.yaml`，并为该地址分别配置 `WORKBENCH_ADDITIONAL_BIND_HOST` 和 `WORKBENCH_ADDITIONAL_ORIGIN`。设置 `WORKBENCH_MODEL_IDS` 控制工作台显示的模型，首项用于新对话。
 5. 在验证过的 x86 主机上，使用随标签发布的 `-sandbox` 镜像和 `sandbox/supervisor.py` 运行预检，然后启动宿主监督程序。用 `--setenv=P3_RUNNER_IMAGE=…` 给 systemd 单元传入版本化镜像名。启用脚本时增加 `-f compose.sandbox.yaml` 并设置 `P3_SANDBOX_HOST_SPOOL`。 [脚本环境与预检](p3-capabilities.md)
 
 从版本目录执行以下命令。用该环境固定的项目名和环境文件路径替换示例值，升级前先完成下一节备份。
