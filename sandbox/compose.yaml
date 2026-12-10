@@ -68,5 +68,6 @@ services:
     profiles: [benchmark]
     security_opt:
       - no-new-privileges:true
+    tmpfs: ["/tmp:mode=1777"]
     entrypoint: ["/usr/local/bin/node"]
     command: ["/opt/workbench/text-summary.mjs"]

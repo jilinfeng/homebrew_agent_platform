@@ -7,7 +7,7 @@ import { RequestError } from "../p1/chats.js";
 import { readWorkspaceFile, validFileName } from "../p1/files.js";
 
 const script = "text-summary";
-const runnerProtocol = 1;
+const runnerProtocol = 2;
 const readyWindow = 10000;
 const runWindow = 45000;
 
@@ -30,9 +30,14 @@ async function readMessage(path, max) {
     const info = await file.stat();
     if (!info.isFile() || info.nlink !== 1 || info.size > max) throw new ScriptError("scriptFailed");
     const bytes = Buffer.alloc(max + 1);
-    const { bytesRead } = await file.read(bytes);
-    if (bytesRead > max) throw new ScriptError("scriptFailed");
-    return JSON.parse(bytes.subarray(0, bytesRead).toString("utf8"));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset > max) throw new ScriptError("scriptFailed");
+    return JSON.parse(bytes.subarray(0, offset).toString("utf8"));
   } finally {
     await file.close();
   }
@@ -70,7 +75,7 @@ export async function draftScript(run, signal) {
     await rename(temporary, request);
     while (Date.now() < expiresAt) {
       await delay(250, undefined, { signal });
-      const reply = await readMessage(response, 18000).catch((error) => {
+      const reply = await readMessage(response, 2 * 1024 * 1024).catch((error) => {
         if (error.code !== "ENOENT") throw error;
         return null;
       });
@@ -78,9 +83,10 @@ export async function draftScript(run, signal) {
       const exitCode = Number.isInteger(reply.exitCode) && reply.exitCode >= 0 && reply.exitCode <= 255
         ? reply.exitCode : null;
       if (reply.status === "timeout") throw new ScriptError("timeout", exitCode);
-      if (reply.status !== "ok" || exitCode !== 0 || typeof reply.markdown !== "string" || !reply.markdown.trim() ||
-          Buffer.byteLength(reply.markdown) > 8000) throw new ScriptError("scriptFailed", exitCode);
-      return { markdown: reply.markdown, sources: [], exitCode };
+      if (reply.status !== "ok" || exitCode !== 0 || !Array.isArray(reply.artifacts) || !reply.artifacts.length) {
+        throw new ScriptError("scriptFailed", exitCode);
+      }
+      return { artifacts: reply.artifacts, sources: [], exitCode };
     }
     throw new ScriptError("timeout");
   } finally {

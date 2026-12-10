@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { database } from "../src/p1/database.js";
 import { automationBoss } from "../src/p2/queue.js";
 import { cronOccurrence, crossedCronMinute } from "../src/p2/cron.js";
-import { publishReport, reportDigest } from "../src/p2/reports.js";
+import { commitArtifacts } from "../src/p1/artifacts.js";
+import { briefingArtifact, preparedAutomationArtifacts, reportDigest, stageAutomationArtifacts } from "../src/p2/reports.js";
 import { runCapabilities } from "../src/p3/run-capabilities.js";
 
 test("a daily schedule at 09:00 Shanghai resolves to 01:00 UTC", () => {
@@ -35,24 +36,32 @@ test("Cron queues only an observed minute and only once per active task", () => 
 
 test("briefing redelivery preserves one immutable Markdown artifact per run", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "agent-workbench-report-"));
-  const previous = process.env.P1_DATA_DIR;
-  process.env.P1_DATA_DIR = root;
+  const previous = process.env.P1_ARTIFACT_DIR;
+  process.env.P1_ARTIFACT_DIR = root;
   t.after(async () => {
-    if (previous === undefined) delete process.env.P1_DATA_DIR;
-    else process.env.P1_DATA_DIR = previous;
+    if (previous === undefined) delete process.env.P1_ARTIFACT_DIR;
+    else process.env.P1_ARTIFACT_DIR = previous;
     await rm(root, { recursive: true, force: true });
   });
-  const workspaceId = randomUUID();
-  const runId = randomUUID();
+  const run = { id: randomUUID(), workspace_id: randomUUID() };
   const markdown = "# 每日简报\n\n同一次运行。\n";
-  await publishReport(workspaceId, runId, markdown, reportDigest(markdown));
-  await publishReport(workspaceId, runId, markdown, reportDigest(markdown));
-  const other = "different contents";
-  await assert.rejects(publishReport(workspaceId, runId, other, reportDigest(other)), /does not match/);
-
-  const directory = join(root, "files", workspaceId, "reports");
-  assert.deepEqual(await readdir(directory), [`${runId}.md`]);
-  assert.equal(await readFile(join(directory, `${runId}.md`), "utf8"), markdown);
+  const legacy = { ...run, report: markdown, report_sha256: reportDigest(markdown) };
+  const files = [briefingArtifact(run, markdown)];
+  const staged = stageAutomationArtifacts(run, files);
+  const [[name, { id }]] = staged;
+  const directory = join(root, run.workspace_id, "automation", run.id);
+  const path = join(directory, id);
+  const client = { query: async () => { throw new Error("database write interrupted"); } };
+  await assert.rejects(commitArtifacts(client, run, staged), /database write interrupted/);
+  const original = await stat(path);
+  const recovered = await commitArtifacts({ query: async () => {} }, run, preparedAutomationArtifacts(legacy));
+  assert.equal(recovered[0].id, id);
+  assert.deepEqual(await readdir(directory), [id]);
+  assert.equal((await stat(path)).ino, original.ino);
+  assert.equal(await readFile(path, "utf8"), markdown);
+  const changed = stageAutomationArtifacts(run, [{ name, content: "different contents" }]);
+  await assert.rejects(commitArtifacts({ query: async () => {} }, run, changed), /mismatch/);
+  assert.throws(() => preparedAutomationArtifacts({ ...legacy, report: "modified" }), /digest/);
 });
 
 test("a briefing recovers a source from its search when the model's selected page fails", async (t) => {

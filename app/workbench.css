@@ -200,7 +200,6 @@ button svg { flex: 0 0 auto; }
 .automation-list { list-style: none; padding: 0; display: grid; gap: 9px; }
 .automation-card { padding: 12px 14px; border: 1px solid var(--line); background: var(--paper); border-radius: 11px; min-width: 0; }
 .automation-highlight { border-color: #8aac91; }
-.automation-report { margin: 12px 0 0; background: var(--canvas); }
 .automation-row .automation-error { color: #84452e; }
 .automation-empty { color: var(--muted); }
 .assistant-content .artifact-list { list-style: none; display: grid; gap: 8px; padding: 0; margin: 12px 0 0; }
@@ -239,3 +238,9 @@ button svg { flex: 0 0 auto; }
 .capability-memory { white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .composer-skill select { max-width: min(150px, 37vw); text-overflow: ellipsis; }
+
+.artifact-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

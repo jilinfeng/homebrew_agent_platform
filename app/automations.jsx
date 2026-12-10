@@ -1,15 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Download, Plus } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { Plus } from "lucide-react";
+import { ArtifactCards } from "./artifacts.jsx";
 import { automationCopy } from "./automation-copy.js";
 import { capabilityCopy } from "./capability-copy.js";
 import { SkillOptions } from "./capabilities.jsx";
 
 const endpoint = "/api/automations";
-const reportURL = (id) => `${endpoint}/runs/${id}/report`;
 
 function timeLabel(value, locale, timeZone) {
   const instant = new Date(value);
@@ -86,45 +84,13 @@ function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave }) 
   );
 }
 
-function RunReport({ id, title, copy, components, onClose }) {
-  const [text, setText] = useState(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch(reportURL(id), { signal: controller.signal })
-      .then((response) => {
-        if (!response.ok) throw new Error();
-        return response.text();
-      })
-      .then(setText)
-      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
-    return () => controller.abort();
-  }, [id]);
-  return (
-    <section className="automation-card automation-report" aria-label={copy.report}>
-      <div className="automation-heading">
-        <h2>{title}</h2>
-        <div className="automation-controls">
-          <a className="automation-button" href={reportURL(id)} download><Download size={15} />{copy.download}</a>
-          <button className="automation-button" type="button" onClick={onClose}>{copy.close}</button>
-        </div>
-      </div>
-      <div className="assistant-content">
-        {text ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{text}</ReactMarkdown>
-          : <p role="status">{failed ? copy.errors.unavailable : copy.loading}</p>}
-      </div>
-    </section>
-  );
-}
-
-export default function AutomationPanel({ api, locale, models, highlight, markdownComponents, capabilities }) {
+export default function AutomationPanel({ api, locale, models, highlight, onPreviewArtifact, capabilities }) {
   const copy = automationCopy[locale];
   const skillCopy = capabilityCopy[locale];
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [openForm, setOpenForm] = useState(false);
   const [section, setSection] = useState(highlight ? "runs" : "tasks");
-  const [report, setReport] = useState(null);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(null);
   const inFlight = useRef(false);
@@ -254,13 +220,9 @@ export default function AutomationPanel({ api, locale, models, highlight, markdo
                       {cancelling === run.id ? copy.cancelRequested : copy.cancel}
                     </button>
                   )}
-                  {run.status === "completed" && (
-                    <button type="button" className="automation-button" onClick={() => setReport(run)}>{run.script_id ? skillCopy.report : copy.report}</button>
-                  )}
                 </div>
               </div>
-              {report?.id === run.id && <RunReport key={run.id} id={run.id} title={run.title} copy={copy}
-                components={markdownComponents} onClose={() => setReport(null)} />}
+              {run.artifacts?.length > 0 && <ArtifactCards artifacts={run.artifacts} locale={locale} onPreview={onPreviewArtifact} />}
             </li>
           ))}</ul> : <p className="automation-empty">{copy.noRuns}</p>
         )}

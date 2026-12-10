@@ -7,12 +7,12 @@ import remarkGfm from "remark-gfm";
 
 const labels = {
   "zh-CN": {
-    files: "本轮产物", preview: "预览", download: "下载", copy: "复制链接", copied: "已复制",
+    files: "产物", preview: "预览", download: "下载", copy: "复制链接", copied: "已复制",
     close: "关闭预览", loading: "正在加载预览…", error: "暂时无法打开该文件。",
     csvPartial: "当前仅显示部分内容，下载可查看完整文件。", csvEmpty: "没有可预览的行。",
   },
   en: {
-    files: "Files in this reply", preview: "Preview", download: "Download", copy: "Copy link", copied: "Copied",
+    files: "Artifacts", preview: "Preview", download: "Download", copy: "Copy link", copied: "Copied",
     close: "Close preview", loading: "Loading preview…", error: "This file could not be opened.",
     csvPartial: "Showing part of the file. Download it for the full contents.", csvEmpty: "There are no rows to preview.",
   },
@@ -119,11 +119,11 @@ export function ArtifactDialog({ id, locale, api, onClose, markdownComponents })
           <iframe className="artifact-frame" title={detail.name} src={`${endpoint(id)}/preview`} sandbox="" referrerPolicy="no-referrer" />
         ) : !preview ? <p role="status">{copy.loading}</p> : detail.format === "csv" ? (
           <CSVPreview {...preview} copy={copy} />
-        ) : (
+        ) : detail.format === "md" ? (
           <div className="assistant-content">
             <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]} components={markdownComponents}>{preview.content}</ReactMarkdown>
           </div>
-        )}
+        ) : <pre className="artifact-text">{preview.content}</pre>}
       </div>
       {detail && <footer className="artifact-dialog-footer artifact-actions"><DownloadLink id={id} copy={copy} /><CopyLink id={id} copy={copy} /></footer>}
     </dialog>

@@ -16,7 +16,7 @@ export const capabilityCopy = {
     connected: "连接成功，两个只读工具可用。", saved: "已保存。", loading: "加载中…",
     automationAction: "任务内容", briefing: "每日简报", textSummary: "文本统计脚本",
     scriptInput: "工作区输入文件", noFiles: "请先在工作区上传文本文件。",
-    selectFile: "请选择文件", report: "查看运行结果", exitCode: "退出码",
+    selectFile: "请选择文件", exitCode: "退出码",
     errors: {
       invalidSkill: "请检查 SKILL.md、版本标识、匹配词和附件路径或大小。",
       versionExists: "该技能版本已存在。请使用新的版本标识。",
@@ -49,7 +49,7 @@ export const capabilityCopy = {
     connected: "Connected. Both read-only tools are available.", saved: "Saved.", loading: "Loading…",
     automationAction: "Task action", briefing: "Daily briefing", textSummary: "Text summary script",
     scriptInput: "Input file in this workspace", noFiles: "Upload a text file to the workspace first.",
-    selectFile: "Select a file", report: "View run result", exitCode: "Exit code",
+    selectFile: "Select a file", exitCode: "Exit code",
     errors: {
       invalidSkill: "Check SKILL.md, the version, matching phrases, and the attachment paths and sizes.",
       versionExists: "This skill version already exists. Use a new version identifier.",

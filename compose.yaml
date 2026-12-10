@@ -50,7 +50,12 @@ services:
     image: ${WORKBENCH_WORKER_IMAGE:-local-ai-agent-workbench-worker:p2}
     entrypoint: ["node", "src/p1/setup.js"]
     command: ["migrate"]
-    environment: *workbench-auth
+    environment:
+      <<: *workbench-auth
+      P1_ARTIFACT_DIR: /app/.p1-artifacts
+    volumes:
+      - workspace-data:/app/.p1-data
+      - artifact-data:/app/.p1-artifacts
     depends_on:
       postgres: { condition: service_healthy }
 

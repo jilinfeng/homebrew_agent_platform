@@ -597,7 +597,7 @@ export default function Workbench() {
         {notice && <p role="status" className="storage-notice">{notice === "capabilityError" ? skillCopy.capabilityError : skillCopy.errors[notice] || statusLabel(copy, notice)}</p>}
         {capabilitiesOpen ? <Capabilities api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
           <AutomationPanel api={api} locale={locale} models={models}
-            markdownComponents={markdownComponents} capabilities={capabilities} />
+            onPreviewArtifact={setArtifactId} capabilities={capabilities} />
         ) : current ? (
           <div className="chat-view">
             <div className="messages" aria-label={copy.chatContent}>

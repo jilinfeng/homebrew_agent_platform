@@ -32,7 +32,7 @@ unset account_password
 
 模型凭据通过 Worker 服务环境注入。项目的 `keys/` 目录排除在 Git 和 Docker 构建上下文之外。工作区工具只能访问当前账号的文件目录。右上角文件入口支持上传和下载 TXT、Markdown、CSV、JSON，单文件上限 64 KB。聊天可以列出、读取和写入这些工作区文件。文件名不支持目录。工作台校验文件名、实际目录、符号链接和硬链接，下载再次校验账号归属。
 
-在普通对话里要求生成静态 HTML、CSV 或 Markdown 时，可以在回复下方预览、下载和复制文件链接。每轮最多交付八个文件，每个文件最大 256 KiB。HTML 预览在工作台的隔离框架内打开。下载提供原文件，复制的链接需登录所属工作区。
+在普通对话里要求生成静态 HTML、CSV、Markdown、TXT 或 JSON 时，可以在回复下方预览、下载和复制文件链接。每轮最多交付八个文件，每个文件最大 256 KiB。HTML 预览在工作台的隔离框架内打开。下载提供原文件，复制的链接需登录所属工作区。
 
 使用 Nginx 传输下载文件时，启动时使用产物配置。应用鉴权后交给 Nginx 内部路径发送文件。
 
@@ -44,6 +44,6 @@ docker compose -f compose.yaml -f compose.artifacts.yaml --profile web up --buil
 
 ## 会话与恢复
 
-PostgreSQL 保存租户、工作区、会话索引、运行及按运行 ID 和序号保存的事件。一次运行完成后，Worker 将 Pi JSONL 更新为该会话的恢复点。同一个会话同一时刻只允许一个排队或运行中的写入者。浏览器刷新、断线或关闭时，Worker 继续运行，重新打开会话可从服务端快照及 SSE 序号接续。如果 Worker 在生成中重启，该次运行标记为中断，原会话仍可从上一个完成的恢复点继续。
+PostgreSQL 保存租户、工作区、会话索引、运行及按运行 ID 和序号保存的事件。一次运行完成后，Worker 将 Pi JSONL 更新为该会话的恢复点。同一个会话同一时刻只允许一个排队或运行中的写入者。浏览器刷新、断线或关闭时，Worker 继续运行，重新打开会话可从服务端快照及 SSE 序号接续。如果 Worker 在生成中重启，该次运行标记为中断，原会话仍可从上一个完成的恢复点继续。结果已准备好并进入发布后，重启会继续交付同一份产物。
 
-`postgres-data` 保存数据库，`workspace-data` 保存 Pi JSONL 和工作区文件，`artifact-data` 保存聊天中交付的文件。升级与重启时保留这些卷。P0 一次性冒烟仍通过 `smoke` profile 执行。 [P0 Worker 冒烟验证](p0-worker.md)
+`postgres-data` 保存数据库，`workspace-data` 保存 Pi JSONL 和工作区文件，`artifact-data` 保存聊天和自动化交付的文件。升级与重启时保留这些卷。P0 一次性冒烟仍通过 `smoke` profile 执行。 [P0 Worker 冒烟验证](p0-worker.md)
