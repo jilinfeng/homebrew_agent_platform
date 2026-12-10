@@ -1,0 +1,19 @@
+services:
+  web:
+    ports: !reset []
+    environment:
+      P1_ARTIFACT_ACCEL: "1"
+
+  nginx:
+    profiles: [web]
+    image: nginx:1.28-alpine
+    user: "1000:1000"
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    restart: unless-stopped
+    ports:
+      - "${WORKBENCH_BIND_HOST:-127.0.0.1}:${WEB_PORT:-3000}:8080"
+    volumes:
+      - ./nginx/artifacts.conf:/etc/nginx/nginx.conf:ro
+      - artifact-data:/srv/artifacts:ro
+    depends_on:
+      web: { condition: service_started }

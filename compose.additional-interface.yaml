@@ -1,0 +1,4 @@
+services:
+  nginx:
+    ports:
+      - "${WORKBENCH_ADDITIONAL_BIND_HOST:?Set the additional private bind address}:${WEB_PORT:-3000}:8080"

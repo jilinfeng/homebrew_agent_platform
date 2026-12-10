@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_PASSWORD: ci-configuration-only
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: npm run build:web
+      - run: docker compose --profile smoke --profile web config --quiet
+      - name: Validate release Compose configuration
+        env:
+          WORKBENCH_RELEASE_IMAGE: ghcr.io/example/workbench
+          WORKBENCH_RELEASE_TAG: v0.0.0
+          P3_SANDBOX_HOST_SPOOL: /tmp/workbench-sandbox
+        run: docker compose -f compose.yaml -f compose.artifacts.yaml -f compose.release.yaml -f compose.sandbox.yaml --profile smoke --profile web config --quiet
+      - run: docker compose --profile smoke build pi-worker

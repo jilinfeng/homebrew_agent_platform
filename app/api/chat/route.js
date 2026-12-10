@@ -1,0 +1,19 @@
+import { createRun, models, RequestError, uuid } from "../../../src/p1/chats.js";
+import { json, requestJson, workbenchHandler } from "../../../src/p1/http.js";
+import { defaultLocale, isLocale } from "../../i18n.js";
+
+export const runtime = "nodejs";
+
+export const POST = workbenchHandler(async (request, workspaceId) => {
+  const input = await requestJson(request);
+  const prompt = typeof input?.prompt === "string" ? input.prompt.trim() : "";
+  const locale = input?.locale ?? defaultLocale;
+  if (typeof input?.id !== "string" || !uuid.test(input.id) ||
+      typeof input?.runId !== "string" || !uuid.test(input.runId) ||
+      !prompt || prompt.length > 12000 || !isLocale(locale) || !models.includes(input.model)) {
+    throw new RequestError("invalidMessage", 400);
+  }
+  return json(await createRun(workspaceId, {
+    id: input.id.toLowerCase(), runId: input.runId.toLowerCase(), model: input.model, prompt, locale, skillVersionId: input.skillVersionId,
+  }), 202);
+}, { mutation: true });

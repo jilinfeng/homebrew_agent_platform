@@ -1,0 +1,112 @@
+x-workbench-database: &workbench-database
+  PGHOST: postgres
+  PGDATABASE: ${POSTGRES_DB:-local_ai_agent}
+  PGUSER: ${POSTGRES_USER:-agent}
+  PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+
+x-workbench-auth: &workbench-auth
+  <<: *workbench-database
+  BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://127.0.0.1:3000}
+  WORKBENCH_ADDITIONAL_ORIGIN: ${WORKBENCH_ADDITIONAL_ORIGIN:-}
+  BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+  P3_CREDENTIAL_SECRET: ${P3_CREDENTIAL_SECRET:-}
+
+services:
+  postgres:
+    image: postgres:17.12-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-local_ai_agent}
+      POSTGRES_USER: ${POSTGRES_USER:-agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  pi-worker:
+    profiles: [smoke]
+    image: ${PI_WORKER_IMAGE:-local-ai-agent-worker:p0}
+    build: .
+    init: true
+    environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      ZAI_API_KEY: ${ZAI_API_KEY:-}
+      ZAI_CODING_CN_API_KEY: ${ZAI_CODING_CN_API_KEY:-}
+      ZAI_API_MODE: ${ZAI_API_MODE:-coding-cn}
+      QWEN_BASE_URL: ${QWEN_BASE_URL:-http://host.docker.internal:8000/v1}
+      QWEN_MODEL: ${QWEN_MODEL:-dsif2012-Qwen4-35B-A3B-Uncensored-oQ4e-mtp}
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+    volumes:
+      - smoke-runs:/app/.p0-runs
+
+  migrate:
+    profiles: [web]
+    build:
+      context: .
+      target: workbench-worker
+    image: ${WORKBENCH_WORKER_IMAGE:-local-ai-agent-workbench-worker:p2}
+    entrypoint: ["node", "src/p1/setup.js"]
+    command: ["migrate"]
+    environment:
+      <<: *workbench-auth
+      P1_ARTIFACT_DIR: /app/.p1-artifacts
+    volumes:
+      - workspace-data:/app/.p1-data
+      - artifact-data:/app/.p1-artifacts
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  worker:
+    profiles: [web]
+    image: ${WORKBENCH_WORKER_IMAGE:-local-ai-agent-workbench-worker:p2}
+    pull_policy: never
+    init: true
+    restart: unless-stopped
+    environment:
+      <<: *workbench-database
+      P3_CREDENTIAL_SECRET: ${P3_CREDENTIAL_SECRET:-}
+      P1_ARTIFACT_DIR: /app/.p1-artifacts
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      ZAI_API_KEY: ${ZAI_API_KEY:-}
+      ZAI_CODING_CN_API_KEY: ${ZAI_CODING_CN_API_KEY:-}
+      ZAI_API_MODE: ${ZAI_API_MODE:-coding-cn}
+      QWEN_BASE_URL: ${QWEN_BASE_URL:-http://host.docker.internal:8000/v1}
+      QWEN_MODEL: ${QWEN_MODEL:-dsif2012-Qwen4-35B-A3B-Uncensored-oQ4e-mtp}
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - workspace-data:/app/.p1-data
+      - artifact-data:/app/.p1-artifacts
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  web:
+    profiles: [web]
+    build:
+      context: .
+      target: web
+    init: true
+    environment:
+      <<: *workbench-auth
+      P1_ARTIFACT_DIR: /app/.p1-artifacts
+      P1_ARTIFACT_ACCEL: ${P1_ARTIFACT_ACCEL:-0}
+      WORKBENCH_MODEL_IDS: ${WORKBENCH_MODEL_IDS:-}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    volumes:
+      - workspace-data:/app/.p1-data
+      - artifact-data:/app/.p1-artifacts:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      worker: { condition: service_started }
+
+volumes:
+  postgres-data:
+  smoke-runs:
+  workspace-data:
+  artifact-data:

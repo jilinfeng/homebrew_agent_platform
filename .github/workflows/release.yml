@@ -1,0 +1,56 @@
+name: Release Workbench Images
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Validate release tag
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - name: Build, publish and bundle versioned amd64 images
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          prefix="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version="$GITHUB_REF_NAME"
+          revision="org.opencontainers.image.revision=$GITHUB_SHA"
+          source="org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker build --platform linux/amd64 --target pi-worker --label "$revision" --label "$source" -t "$prefix-worker:$version" .
+          docker build --platform linux/amd64 --target workbench-worker --label "$revision" --label "$source" -t "$prefix-workbench:$version" .
+          docker build --platform linux/amd64 --target web --label "$revision" --label "$source" -t "$prefix-web:$version" .
+          docker build --platform linux/amd64 --label "$revision" --label "$source" -t "$prefix-sandbox:$version" sandbox
+          images=("$prefix-worker:$version" "$prefix-workbench:$version" "$prefix-web:$version" "$prefix-sandbox:$version")
+          mkdir release
+          for image in "${images[@]}"; do docker push "$image"; done
+          docker image inspect --format '{{index .RepoTags 0}} {{.Id}} {{.Architecture}}' "${images[@]}" > release/images.txt
+          printf '%s\n' "$GITHUB_SHA" > release/revision.txt
+          docker save "${images[@]}" | gzip -1 > release/workbench-amd64.tar.gz
+          (cd release && sha256sum workbench-amd64.tar.gz images.txt revision.txt > SHA256SUMS)
+      - name: Upload image bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: workbench-amd64-${{ github.ref_name }}
+          path: release/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
