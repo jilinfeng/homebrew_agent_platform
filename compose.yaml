@@ -7,6 +7,7 @@ x-workbench-database: &workbench-database
 x-workbench-auth: &workbench-auth
   <<: *workbench-database
   BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://127.0.0.1:3000}
+  WORKBENCH_ADDITIONAL_ORIGIN: ${WORKBENCH_ADDITIONAL_ORIGIN:-}
   BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
   P3_CREDENTIAL_SECRET: ${P3_CREDENTIAL_SECRET:-}
 

@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { authentication } from "./auth.js";
+import { authentication, workbenchOrigins } from "./auth.js";
 import { activeStatuses, eventsPage, personalWorkspace, RequestError } from "./chats.js";
 import { InvalidFile } from "./files.js";
 
@@ -8,8 +8,7 @@ export function workbenchHandler(operation, { mutation = false } = {}) {
     try {
       if (mutation) {
         const origin = request.headers.get("origin");
-        const expected = new URL(process.env.BETTER_AUTH_URL || "http://127.0.0.1:3000").origin;
-        if (origin && origin !== expected) throw new RequestError("badOrigin", 403);
+        if (origin && !workbenchOrigins().includes(origin)) throw new RequestError("badOrigin", 403);
       }
       const session = await authentication().api.getSession({ headers: request.headers });
       if (!session?.user) throw new RequestError("signedOut", 401);
