@@ -103,9 +103,13 @@ ln -s "$PWD/node_modules" "$stage/previous-p5/node_modules"
   versions="$(migration_versions)"
   grep -Fxq '../p5/schema.sql' <<< "$versions"
   node src/workbench/setup.js migrate
-  test "$(migration_versions)" = "$versions"
+  upgraded_versions="$(migration_versions)"
+  grep -Fxq 'chat-thinking.sql' <<< "$upgraded_versions"
+  test "$(grep -Fxv 'chat-thinking.sql' <<< "$upgraded_versions")" = "$versions"
+  node src/workbench/setup.js migrate
+  test "$(migration_versions)" = "$upgraded_versions"
 )
-printf 'Existing v0.2.0 P5 migration history preserved after the directory move\n'
+printf 'Existing v0.2.0 migration history preserved and chat thinking migration verified\n'
 
 mv "$stage/p4" "$stage/p5"
 export P1_DATA_DIR="$stage/p5/workspace" P1_ARTIFACT_DIR="$stage/p5/artifacts"

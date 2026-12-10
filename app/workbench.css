@@ -104,12 +104,53 @@ button svg { flex: 0 0 auto; }
 .assistant-content { padding-top: 3px; min-width: 0; font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; }
 .assistant-content > :first-child { margin-top: 0; }
 .assistant-content > :last-child { margin-bottom: 0; }
+.assistant-answer > :first-child { margin-top: 0; }
+.assistant-answer > :last-child { margin-bottom: 0; }
 .assistant-content a { color: var(--accent); }
 .assistant-content pre { padding: 12px 14px; background: #eff3ed; border-radius: 9px; overflow: auto; }
 .assistant-content table { display: block; border-collapse: collapse; overflow: auto; }
 .assistant-content td, .assistant-content th { padding: 6px 9px; border: 1px solid var(--line); }
 .assistant-content blockquote { margin-left: 0; padding-left: 12px; border-left: 2px solid #adc4b0; color: var(--muted); }
 .assistant-content img { max-width: 100%; }
+.thinking-panel { margin: 0 0 10px; }
+.thinking-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 3px 7px;
+  border: none;
+  border-radius: 6px;
+  color: #59655e;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+}
+.thinking-toggle:hover { background: #eff2ec; color: var(--ink); }
+.thinking-toggle svg { transition: transform 150ms ease; }
+.thinking-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.thinking-indicator { width: 6px; height: 6px; border-radius: 50%; background: #558c68; }
+.thinking-body {
+  max-height: min(240px, 36dvh);
+  margin: 3px 0 0 7px;
+  padding: 4px 12px;
+  overflow: auto;
+  border-inline-start: 2px solid #dbe3d9;
+  color: #59655e;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+.turn-usage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 13px 0 0;
+  padding: 0;
+  list-style: none;
+  color: #6d746e;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
 .generating-label, .chat-notice, .storage-notice { color: var(--muted); }
 .chat-notice { margin: 0 0 12px 40px; font-size: 13px; }
 .storage-notice { margin: 7px 20px; font-size: 12px; }
@@ -237,6 +278,8 @@ button svg { flex: 0 0 auto; }
 .automation-form .capability-checkbox input { width: 16px; min-height: 16px; accent-color: var(--accent); }
 .capability-memory { white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.thinking-chip { background: #f1f3ee; color: #4e6056; }
+.thinking-chip select { min-height: 22px; }
 .composer-skill select { max-width: min(150px, 37vw); text-overflow: ellipsis; }
 
 .artifact-text {

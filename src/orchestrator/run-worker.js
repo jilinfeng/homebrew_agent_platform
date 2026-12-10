@@ -2,6 +2,7 @@ import { copyFile, mkdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createWorker, modelProfile } from "../agent-runtime/pi-session.js";
+import { collectTurnUsage } from "../agent-runtime/turn-usage.js";
 import { workbenchPrompt } from "../agent-runtime/workbench-prompt.js";
 import { liveWebTools, readWebSources, webSourcesMarkdown } from "../agent-runtime/live-web.js";
 import { dailyBriefingInstructions } from "../automations/briefing.js";
@@ -39,8 +40,8 @@ async function unlock(client, id) {
   await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 1571))", [id]);
 }
 
-function terminal(client, id, status, error) {
-  return appendRunEvent(client, id, { status, ...(error ? { error } : {}) }, { status, error });
+function terminal(client, id, status, error, usage) {
+  return appendRunEvent(client, id, { status, error, usage }, { status, error });
 }
 
 async function publishReply(client, run, delivery) {
@@ -52,12 +53,12 @@ async function publishReply(client, run, delivery) {
       FROM p1_runs WHERE id = $1 FOR UPDATE`, [run.id]);
     await connection.query("UPDATE p1_runs SET artifact_delivery = NULL WHERE id = $1", [run.id]);
     if (state.stop) {
-      await terminal(connection, run.id, "cancelled", "stopped");
+      await terminal(connection, run.id, "cancelled", "stopped", delivery.usage);
       return false;
     }
     await connection.query("UPDATE p1_sessions SET session_file = $2 WHERE id = $1", [run.session_id, delivery.sessionFile]);
     const artifacts = await commitArtifacts(connection, run, staged);
-    await appendRunEvent(connection, run.id, { status: "completed", artifacts }, { status: "completed" });
+    await appendRunEvent(connection, run.id, { status: "completed", artifacts, usage: delivery.usage }, { status: "completed" });
     return true;
   });
   if (completed && run.session_file) {
@@ -93,6 +94,9 @@ async function runJob(lock, run) {
   let unsubscribe;
   let stopReason;
   let pending = "";
+  let pendingThinking = "";
+  let thinkingBlock;
+  let hasThinking = false;
   let flushing = false;
   let writeError;
   let io = Promise.resolve();
@@ -100,6 +104,8 @@ async function runJob(lock, run) {
   const signal = AbortSignal.any([abort.signal, stopping.signal]);
   const artifacts = new Map();
   const fetched = new Map();
+  const usage = collectTurnUsage();
+  const startedAt = performance.now();
   const onDisconnect = () => abort.abort("interrupted");
   lock.on("error", onDisconnect);
   const stopSession = () => { void session?.abort().catch(() => {}); };
@@ -107,10 +113,14 @@ async function runJob(lock, run) {
   const timer = setTimeout(() => abort.abort("timeout"), 180000);
 
   function flush() {
-    if (!pending || writeError) return;
-    const delta = pending;
+    if ((!pending && !pendingThinking) || writeError) return;
+    const payload = {
+      ...(pending && { delta: pending }),
+      ...(pendingThinking && { thinkingDelta: pendingThinking }),
+    };
     pending = "";
-    return appendRunEvent(client, run.id, { delta }, { requireActiveActor: true });
+    pendingThinking = "";
+    return appendRunEvent(client, run.id, payload, { requireActiveActor: true });
   }
 
   // Batch token deltas and check cancellation independent of model activity.
@@ -145,8 +155,9 @@ async function runJob(lock, run) {
     const briefing = /简报|\bbriefing\b/iu.test(run.prompt)
       ? await dailyBriefingInstructions() : "";
     const worker = await createWorker({
-      profile: modelProfile(run.model),
+      profile: modelProfile(run.model, process.env, run.thinking_level ?? undefined),
       runDir,
+      observeUsage: usage.observe,
       workspaceSkill: capabilities.skill,
       tools,
       ...web,
@@ -162,10 +173,22 @@ async function runJob(lock, run) {
     checkRunTools(session, [...tools.map(({ name }) => name), ...extensionTools], capabilities.mcpNames);
     if (signal.aborted) throw new Error("Run was interrupted before prompting");
     unsubscribe = session.subscribe((event) => {
-      if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-        pending += event.assistantMessageEvent.delta;
+      if (event.type === "message_update") {
+        const { type, delta, contentIndex } = event.assistantMessageEvent;
+        if (type === "text_delta") pending += delta;
+        if (type === "thinking_delta" && delta) {
+          if (hasThinking && thinkingBlock !== contentIndex) pendingThinking += "\n\n";
+          pendingThinking += delta;
+          thinkingBlock = contentIndex;
+          hasThinking = true;
+        }
       }
-      if (event.type === "message_end" && event.message.role === "assistant") stopReason = event.message.stopReason;
+      if (event.type === "message_end" && event.message.role === "assistant") {
+        stopReason = event.message.stopReason;
+        thinkingBlock = undefined;
+        usage.add(event.message.usage);
+      }
+      if (event.type === "compaction_end" && event.result) usage.add(event.result.usage);
       readWebSources(fetched, event);
     });
     await session.prompt(run.prompt, { expandPromptTemplates: false });
@@ -188,8 +211,9 @@ async function runJob(lock, run) {
   if (!signal.aborted) await flush();
   failure = signal.aborted ? signal.reason : failure;
   if (!failure && !manager?.getSessionFile()) failure = "incomplete";
+  const stats = usage.finish(Math.round(performance.now() - startedAt));
   if (failure) {
-    await terminal(client, run.id, failure === "stopped" ? "cancelled" : "failed", failure);
+    await terminal(client, run.id, failure === "stopped" ? "cancelled" : "failed", failure, stats);
     await rm(runDir, { recursive: true, force: true });
     return;
   }
@@ -199,6 +223,7 @@ async function runJob(lock, run) {
   const appendix = fetched.size ? webSourcesMarkdown(fetched, run.locale === "en" ? "Sources read" : "已阅读的来源") : "";
   const delivery = {
     sessionFile: relative(root, file),
+    usage: stats,
     files: [...artifacts.values()].map(({ id, name, format, bytes }) => {
       const content = bytes.toString("utf8");
       const verified = format === "md" && bytes.length + Buffer.byteLength(appendix) <= 256 * 1024;
