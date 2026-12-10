@@ -1,0 +1,19 @@
+x-p3-spool: &p3-spool
+  type: bind
+  source: ${P3_SANDBOX_HOST_SPOOL:?Set the verified Linux runner spool directory}
+  target: /p3-spool
+  bind:
+    create_host_path: false
+
+services:
+  web:
+    environment:
+      P3_SANDBOX_SPOOL: /p3-spool
+    volumes:
+      - <<: *p3-spool
+        read_only: true
+  worker:
+    environment:
+      P3_SANDBOX_SPOOL: /p3-spool
+    volumes:
+      - *p3-spool

@@ -5,6 +5,7 @@ import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { createWorker, modelProfile } from "../worker.js";
 import { fetchDeepSeekPage } from "../web-access.js";
 import { liveWebTools } from "../p1/live-web.js";
+import { checkRunTools } from "../p3/run-capabilities.js";
 
 export class BriefingError extends Error {}
 
@@ -19,7 +20,9 @@ function sourceURL(value) {
   }
 }
 
-export async function draftBriefing(run, controller) {
+export async function draftBriefing(run, controller, capabilities = {
+  tools: [], extensions: [], extensionTools: [], mcpNames: [], prompt: "",
+}) {
   const web = await liveWebTools();
   if (!web.extensionTools.length) throw new BriefingError("webUnavailable");
   const directory = fileURLToPath(new URL("../../skills/daily-briefing", import.meta.url));
@@ -34,21 +37,29 @@ export async function draftBriefing(run, controller) {
   let stopReason;
   let session;
   let unsubscribe;
+  let rewriting = false;
   const abort = () => { void session?.abort().catch(() => {}); };
 
   try {
+    const extensionTools = [...web.extensionTools, ...capabilities.extensionTools];
     const worker = await createWorker({
       ...web, runDir, profile: modelProfile(run.model), smokeContext: false,
+      workspaceSkill: capabilities.skill,
+      tools: capabilities.tools,
+      extensionFactories: [...web.extensionFactories, ...capabilities.extensions, (pi) => {
+        pi.on("before_agent_start", () => {
+          // Pi's MCP extension can re-enable discovery at the start of a prompt.
+          if (rewriting) pi.setActiveTools([]);
+        });
+      }],
+      extensionTools: [...extensionTools, ...capabilities.mcpNames],
       systemPrompt: [
         "你是 Agent工作台的后台简报助手。只使用已授权的公开网页工具，始终用简体中文写 Markdown 简报。执行以下内置技能。",
-        skill,
-      ].join("\n\n"),
+        skill, capabilities.prompt,
+      ].filter(Boolean).join("\n\n"),
     });
     ({ session } = await worker.openSession());
-    const callable = session.getCallableToolNames();
-    if (callable.length !== web.extensionTools.length || callable.some((name) => !web.extensionTools.includes(name))) {
-      throw new BriefingError("skillUnavailable");
-    }
+    checkRunTools(session, [...extensionTools, ...capabilities.tools.map(({ name }) => name)], capabilities.mcpNames);
     controller.signal.throwIfAborted();
     controller.signal.addEventListener("abort", abort, { once: true });
     unsubscribe = session.subscribe((event) => {
@@ -88,7 +99,7 @@ export async function draftBriefing(run, controller) {
         controller.signal.throwIfAborted();
         if (!page) continue;
         fetched.set(url, { url, title: page.title.replace(/[\r\n]/g, " ").slice(0, 180) });
-        session.setActiveToolsByName([]);
+        rewriting = true;
         answer = "";
         stopReason = undefined;
         await session.prompt([

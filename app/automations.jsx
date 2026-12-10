@@ -5,6 +5,8 @@ import { Download, Plus } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { automationCopy } from "./automation-copy.js";
+import { capabilityCopy } from "./capability-copy.js";
+import { SkillOptions } from "./capabilities.jsx";
 
 const endpoint = "/api/automations";
 const reportURL = (id) => `${endpoint}/runs/${id}/report`;
@@ -15,8 +17,19 @@ function timeLabel(value, locale, timeZone) {
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone }).format(instant);
 }
 
-function TaskForm({ copy, models, busy, onSave }) {
+function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave }) {
   const [kind, setKind] = useState("cron");
+  const [script, setScript] = useState(false);
+  const [files, setFiles] = useState(null);
+
+  useEffect(() => {
+    if (!script) return;
+    const controller = new AbortController();
+    api("/api/workbench/files", { signal: controller.signal }).then((data) => {
+      if (!controller.signal.aborted) setFiles(data);
+    }, () => { if (!controller.signal.aborted) setFiles([]); });
+    return () => controller.abort();
+  }, [api, script]);
   const clientZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   function submit(event) {
     event.preventDefault();
@@ -26,15 +39,36 @@ function TaskForm({ copy, models, busy, onSave }) {
       if (Number.isFinite(instant.getTime())) data.fireAt = instant.toISOString();
       data.timezone = clientZone;
     }
+    if (script) {
+      data.scriptId = "text-summary";
+      data.model = "qwen";
+    }
+    data.skillVersionId ||= null;
     onSave(data);
   }
   return (
     <form className="automation-form" onSubmit={submit}>
-      <label>{copy.name}<input type="text" name="title" required maxLength={100} defaultValue={copy.briefing} /></label>
-      <label className="automation-wide">{copy.topic}<textarea name="topic" maxLength={1000} rows={2} /></label>
-      <label>{copy.model}
-        <select name="model">{models.map(([id, name]) => <option value={id} key={id}>{name}</option>)}</select>
-      </label>
+      {capabilities?.scripts.includes("text-summary") && <label>{skillCopy.automationAction}
+        <select value={script ? "text-summary" : ""} onChange={(event) => setScript(Boolean(event.target.value))}>
+          <option value="">{skillCopy.briefing}</option><option value="text-summary">{skillCopy.textSummary}</option>
+        </select>
+      </label>}
+      <label>{copy.name}<input key={String(script)} type="text" name="title" required maxLength={100}
+        defaultValue={script ? skillCopy.textSummary : copy.briefing} /></label>
+      {script ? <label className="automation-wide">{skillCopy.scriptInput}
+        <select name="scriptInput" required defaultValue="">
+          <option value="">{files?.length === 0 ? skillCopy.noFiles : skillCopy.selectFile}</option>
+          {files?.map((name) => <option key={name}>{name}</option>)}
+        </select>
+      </label> : <>
+        <label className="automation-wide">{copy.topic}<textarea name="topic" maxLength={1000} rows={2} /></label>
+        <label>{copy.model}
+          <select name="model">{models.map(([id, name]) => <option value={id} key={id}>{name}</option>)}</select>
+        </label>
+        {capabilities?.skills.some(({ enabled }) => enabled) && <label>{skillCopy.selectSkill}
+          <select name="skillVersionId"><SkillOptions skills={capabilities.skills} copy={skillCopy} /></select>
+        </label>}
+      </>}
       <label>{copy.cadence}
         <select name="kind" value={kind} onChange={(event) => setKind(event.target.value)}>
           {Object.entries(copy.kind).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
@@ -47,7 +81,7 @@ function TaskForm({ copy, models, busy, onSave }) {
         </>
       )}
       {kind === "once" && <label>{copy.time} ({clientZone})<input name="fireAt" type="datetime-local" required /></label>}
-      <button className="automation-primary" type="submit" disabled={busy}>{copy.save}</button>
+      <button className="automation-primary" type="submit" disabled={busy || (script && !files?.length)}>{copy.save}</button>
     </form>
   );
 }
@@ -83,8 +117,9 @@ function RunReport({ id, title, copy, components, onClose }) {
   );
 }
 
-export default function AutomationPanel({ api, locale, models, highlight, markdownComponents }) {
+export default function AutomationPanel({ api, locale, models, highlight, markdownComponents, capabilities }) {
   const copy = automationCopy[locale];
+  const skillCopy = capabilityCopy[locale];
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [openForm, setOpenForm] = useState(false);
@@ -169,8 +204,8 @@ export default function AutomationPanel({ api, locale, models, highlight, markdo
             {openForm ? copy.close : <><Plus size={16} />{copy.newTask}</>}
           </button>
         </div>
-        {openForm && <TaskForm copy={copy} models={models} busy={busy} onSave={newTask} />}
-        {error && <p role="status" className="chat-notice">{copy.errors[error] || copy.errors.unavailable}</p>}
+        {openForm && <TaskForm copy={copy} skillCopy={skillCopy} models={models} busy={busy} onSave={newTask} capabilities={capabilities} api={api} />}
+        {error && <p role="status" className="chat-notice">{skillCopy.errors[error] || copy.errors[error] || copy.errors.unavailable}</p>}
         <div className="automation-tabs">
           <button type="button" className="automation-button" aria-pressed={section === "tasks"} onClick={() => setSection("tasks")}>{copy.taskList}</button>
           <button type="button" className="automation-button" aria-pressed={section === "runs"} onClick={() => setSection("runs")}>{copy.history}</button>
@@ -182,6 +217,7 @@ export default function AutomationPanel({ api, locale, models, highlight, markdo
                 <div>
                   <h2>{task.title}</h2>
                   <p>{copy.kind[task.kind]} · {copy.status[task.status]}
+                    {task.script_id && ` · ${skillCopy.textSummary}`}
                     {task.cron && ` · ${task.cron} · ${task.timezone}`}
                     {task.fire_at && ` · ${timeLabel(task.fire_at, locale, task.timezone)} · ${task.timezone}`}
                   </p>
@@ -207,8 +243,9 @@ export default function AutomationPanel({ api, locale, models, highlight, markdo
               <div className="automation-row">
                 <div>
                   <h2>{run.title}</h2>
-                  <p>{copy.status[run.status]} · {copy.source[run.source]} · {timeLabel(run.scheduled_for || run.created_at, locale)}</p>
-                  {(run.error || run.status === "skipped") && <p className="automation-error">{copy.errors[run.error || "skipped"] || copy.errors.unavailable}</p>}
+                  <p>{copy.status[run.status]} · {copy.source[run.source]} · {timeLabel(run.scheduled_for || run.created_at, locale)}
+                    {run.script_exit_code != null && ` · ${skillCopy.exitCode} ${run.script_exit_code}`}</p>
+                  {(run.error || run.status === "skipped") && <p className="automation-error">{skillCopy.errors[run.error] || copy.errors[run.error || "skipped"] || copy.errors.unavailable}</p>}
                 </div>
                 <div className="automation-controls">
                   {["queued", "running"].includes(run.status) && (
@@ -218,7 +255,7 @@ export default function AutomationPanel({ api, locale, models, highlight, markdo
                     </button>
                   )}
                   {run.status === "completed" && (
-                    <button type="button" className="automation-button" onClick={() => setReport(run)}>{copy.report}</button>
+                    <button type="button" className="automation-button" onClick={() => setReport(run)}>{run.script_id ? skillCopy.report : copy.report}</button>
                   )}
                 </div>
               </div>

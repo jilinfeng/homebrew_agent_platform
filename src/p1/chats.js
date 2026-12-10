@@ -1,4 +1,5 @@
 import { database, transaction } from "./database.js";
+import { checkedSkillVersion } from "../p3/skills.js";
 
 export const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export const models = ["deepseek", "glm", "qwen"];
@@ -48,7 +49,11 @@ export async function chatHistory(workspaceId, id) {
       coalesce((
         SELECT jsonb_agg(jsonb_build_object(
           'id', r.id, 'model', r.model, 'prompt', r.prompt, 'answer', r.answer,
-          'seq', r.seq, 'status', r.status, 'error', r.error
+          'seq', r.seq, 'status', r.status, 'error', r.error,
+          'artifacts', coalesce((
+            SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'format', a.format, 'size', a.size) ORDER BY a.position)
+            FROM artifacts a WHERE a.run_id = r.id AND a.workspace_id = s.workspace_id AND r.status = 'completed'
+          ), '[]'::jsonb)
         ) ORDER BY r.created_at, r.id)
         FROM p1_runs r WHERE r.session_id = s.id
       ), '[]'::jsonb) AS runs
@@ -57,7 +62,7 @@ export async function chatHistory(workspaceId, id) {
   return chat;
 }
 
-export async function createRun(workspaceId, { id, runId, model, locale, prompt }) {
+export async function createRun(workspaceId, { id, runId, model, locale, prompt, skillVersionId }) {
   const title = Array.from(prompt.replace(/\s+/g, " ")).slice(0, 34).join("");
   return transaction(database(), async (client) => {
     await client.query(`
@@ -74,9 +79,10 @@ export async function createRun(workspaceId, { id, runId, model, locale, prompt 
 
     const active = await client.query("SELECT id FROM p1_runs WHERE session_id = $1 AND status IN ('queued', 'running')", [id]);
     if (active.rowCount) throw new RequestError("busy", 409);
+    const skill = await checkedSkillVersion(client, workspaceId, skillVersionId);
     const inserted = await client.query(`
-      INSERT INTO p1_runs(id, session_id, model, locale, prompt) VALUES ($1, $2, $3, $4, $5)
-      ON CONFLICT (id) DO NOTHING`, [runId, id, model, locale, prompt]);
+      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id) VALUES ($1, $2, $3, $4, $5, $6)
+      ON CONFLICT (id) DO NOTHING`, [runId, id, model, locale, prompt, skill]);
     if (!inserted.rowCount) throw new RequestError("notFound", 404);
     await client.query("UPDATE p1_sessions SET updated_at = clock_timestamp() WHERE id = $1", [id]);
     return { id, runId };

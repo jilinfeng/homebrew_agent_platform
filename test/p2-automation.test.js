@@ -4,9 +4,11 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { database } from "../src/p1/database.js";
 import { automationBoss } from "../src/p2/queue.js";
 import { cronOccurrence, crossedCronMinute } from "../src/p2/cron.js";
 import { publishReport, reportDigest } from "../src/p2/reports.js";
+import { runCapabilities } from "../src/p3/run-capabilities.js";
 
 test("a daily schedule at 09:00 Shanghai resolves to 01:00 UTC", () => {
   const [next] = automationBoss().previewSchedule("0 9 * * *", {
@@ -75,9 +77,19 @@ test("a briefing recovers a source from its search when the model's selected pag
   const missing = "https://93.184.215.14/missing";
   const fetched = [];
   let turn = 0;
+  t.mock.method(database(), "query", async (sql) => ({
+    rows: sql.includes("p3_context7") ? [{ enabled: true, credential: null, revision: "initial" }] : [],
+  }));
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
     const body = JSON.parse(init.body);
+    if (url.origin === "https://mcp.context7.com") {
+      if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+      const result = body.method === "initialize"
+        ? { protocolVersion: body.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "Fixture", version: "1" } }
+        : { tools: [{ name: "query-docs", description: "Query docs", inputSchema: { type: "object", properties: {} } }] };
+      return Response.json({ jsonrpc: "2.0", id: body.id, result });
+    }
     if (url.pathname === "/v1/tools/search") {
       return Response.json({ results: [{ title: "Reference", url: good, summary: "Matched source" }] });
     }
@@ -89,6 +101,10 @@ test("a briefing recovers a source from its search when the model's selected pag
     }
     assert.equal(url.origin, "http://briefing-model.test");
     turn++;
+    if (turn === 1) {
+      assert(body.tools.some(({ function: tool }) => tool.name === "tool_search"));
+      assert(!body.tools.some(({ function: tool }) => tool.name.startsWith("mcp__")));
+    }
     let delta;
     let finish = "stop";
     if (turn <= 2) {
@@ -113,8 +129,9 @@ test("a briefing recovers a source from its search when the model's selected pag
   });
 
   const { draftBriefing } = await import("../src/p2/briefing.js");
-  const report = await draftBriefing({ id: randomUUID(), workspace_id: randomUUID(), model: "qwen", topic: "公开参考资料" },
-    new AbortController());
+  const run = { id: randomUUID(), workspace_id: randomUUID(), model: "qwen", topic: "查 React 官方文档" };
+  const capabilities = await runCapabilities(run.workspace_id, run.topic);
+  const report = await draftBriefing(run, new AbortController(), capabilities);
   assert.deepEqual(fetched, [missing, good]);
   assert.deepEqual(report.sources, [{ title: "Reference", url: good }]);
   assert.match(report.markdown, /有来源的简报/);

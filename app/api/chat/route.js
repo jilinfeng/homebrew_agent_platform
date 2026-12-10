@@ -14,6 +14,6 @@ export const POST = workbenchHandler(async (request, workspaceId) => {
     throw new RequestError("invalidMessage", 400);
   }
   return json(await createRun(workspaceId, {
-    id: input.id.toLowerCase(), runId: input.runId.toLowerCase(), model: input.model, prompt, locale,
+    id: input.id.toLowerCase(), runId: input.runId.toLowerCase(), model: input.model, prompt, locale, skillVersionId: input.skillVersionId,
   }), 202);
 }, { mutation: true });

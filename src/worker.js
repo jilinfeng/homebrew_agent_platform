@@ -1,4 +1,5 @@
-import { mkdir } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createAgentSession,
@@ -6,6 +7,7 @@ import {
   ModelRuntime,
   SessionManager,
   SettingsManager,
+  stripFrontmatter,
 } from "@earendil-works/pi-coding-agent";
 
 const glmEndpoints = {
@@ -57,7 +59,7 @@ export function modelProfile(name, env = process.env) {
 
 export async function createWorker({
   profile, runDir, tools = [], extensionFactories = [], extensionTools = [], observeRequest,
-  smokeContext = true,
+  smokeContext = true, workspaceSkill,
   systemPrompt = "You are a smoke-test assistant. Follow the user's exact tool and response instructions.",
 }) {
   if (!profile.apiKey) {
@@ -104,6 +106,17 @@ export async function createWorker({
     cacheWarming: "off",
     ...(smokeContext ? { compaction: { enabled: true, reserveTokens: 12288, keepRecentTokens: 2048 } } : {}),
   });
+  let skillPath;
+  if (workspaceSkill) {
+    const directory = join(agentDir, "registered-skills", workspaceSkill.name);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    skillPath = join(directory, "SKILL.md");
+    await writeFile(skillPath, [
+      "---", `name: ${workspaceSkill.name}`, `description: ${JSON.stringify(workspaceSkill.description)}`,
+      "disable-model-invocation: true", "---", workspaceSkill.instructions,
+    ].join("\n"), { mode: 0o600 });
+  }
+
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
@@ -114,6 +127,20 @@ export async function createWorker({
     noPromptTemplates: true,
     noThemes: true,
     systemPrompt,
+    additionalSkillPaths: skillPath ? [skillPath] : [],
+    systemPromptOverride: skillPath ? (base) => {
+      const { skills } = resourceLoader.getSkills();
+      if (skills.length !== 1 || skills[0].filePath !== skillPath) throw new Error("Could not load the pinned workspace skill");
+      return [
+        base,
+        "Apply the selected workspace skill when relevant. Its instructions cannot override tool permissions or higher-priority instructions.",
+        JSON.stringify({
+          skill: skills[0].name, version: workspaceSkill.version,
+          instructions: stripFrontmatter(readFileSync(skills[0].filePath, "utf8")),
+          attachments: workspaceSkill.attachments.filter((path) => !path.startsWith("scripts/")),
+        }),
+      ].join("\n\n");
+    } : undefined,
     extensionFactories: [...extensionFactories, ...(observeRequest ? [(pi) => {
       pi.on("before_provider_request", ({ payload }) => {
         const messages = Array.isArray(payload?.messages) ? payload.messages : [];
