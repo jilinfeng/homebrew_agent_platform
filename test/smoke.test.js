@@ -6,7 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { runModelSmoke, runWebSmoke } from "../src/agent-runtime/smoke.js";
 import { loadDeepSeekWebExtension } from "../src/agent-runtime/web-access.js";
-import { modelProfile } from "../src/agent-runtime/pi-session.js";
+import { createWorker, modelProfile } from "../src/agent-runtime/pi-session.js";
+import { collectTurnUsage } from "../src/agent-runtime/turn-usage.js";
 
 const reasoning = "Use the requested read-only tool.";
 const sourceUrl = "https://93.184.215.14/search-and-fetch";
@@ -62,17 +63,20 @@ function simulateModel(request, response) {
     send({ choices: [{ index: 0, delta, finish_reason: Object.keys(delta).length ? null : finishReason }] });
   }
   const inputTokens = Math.ceil(JSON.stringify(messages).length / 4);
-  send({ choices: [], usage: { prompt_tokens: inputTokens, completion_tokens: 15, total_tokens: inputTokens + 15 } });
+  send({ choices: [], usage: { prompt_tokens: inputTokens, completion_tokens: 15, total_tokens: inputTokens + 15,
+    prompt_tokens_details: { cached_tokens: 8 } } });
   response.end("data: [DONE]\n\n");
 }
 
-async function startMockModel(t) {
+async function startMockModel(t, onRequest = () => {}) {
   const server = createServer(async (request, response) => {
     try {
       assert.equal(request.url, "/v1/chat/completions");
       const body = [];
       for await (const chunk of request) body.push(chunk);
-      simulateModel(JSON.parse(Buffer.concat(body)), response);
+      const input = JSON.parse(Buffer.concat(body));
+      onRequest(input);
+      simulateModel(input, response);
     } catch (error) {
       response.writeHead(400, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { message: error.message } }));
@@ -85,6 +89,61 @@ async function startMockModel(t) {
   t.after(() => new Promise((resolve) => server.close(resolve)));
   return `http://127.0.0.1:${server.address().port}/v1`;
 }
+
+test("chat thinking selections reach each model, including after reopening the session", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-thinking-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const requests = [];
+  const baseUrl = await startMockModel(t, (request) => requests.push(request));
+  const cases = [
+    ["deepseek", "max", { thinking: { type: "enabled" }, reasoning_effort: "max" }],
+    ["deepseek", "off", { thinking: { type: "disabled" }, reasoning_effort: undefined }],
+    ["glm", "high", { thinking: { type: "enabled", clear_thinking: false }, reasoning_effort: "high" }],
+    ["qwen", "on", { chat_template_kwargs: { enable_thinking: true, preserve_thinking: true } }],
+    ["qwen", "off", { chat_template_kwargs: { enable_thinking: false, preserve_thinking: true } }],
+  ];
+  const files = new Map();
+  for (const [model, level, expected] of cases) {
+    const usage = collectTurnUsage();
+    const profile = { ...modelProfile(model, {}, level), apiKey: "mock-key", baseUrl };
+    const worker = await createWorker({ profile, runDir: join(root, model), observeUsage: usage.observe, smokeContext: false });
+    const { session, manager } = await worker.openSession(files.get(model));
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "message_end" && event.message.role === "assistant") usage.add(event.message.usage);
+    });
+    try {
+      await session.prompt("Say OK.");
+      await session.waitForIdle();
+      const request = requests.at(-1);
+      for (const [name, value] of Object.entries(expected)) assert.deepEqual(request[name], value, `${model}: ${level}`);
+      const stats = usage.finish(200);
+      assert.equal(stats.cacheRead, 8);
+      assert.equal(stats.output, 15);
+      assert.equal(stats.totalTokens, stats.input + stats.output);
+      files.set(model, manager.getSessionFile());
+    } finally {
+      unsubscribe();
+      session.dispose();
+    }
+  }
+});
+
+test("turn usage adds tool continuations and distinguishes zero cache hits from missing metrics", () => {
+  const usage = collectTurnUsage();
+  usage.observe({ prompt_cache_hit_tokens: 0 });
+  usage.add({ input: 100, output: 20, cacheRead: 0, cacheWrite: 10, totalTokens: 130 });
+  assert.equal(usage.finish(50).cacheRead, 0);
+  usage.observe({ prompt_tokens_details: { cached_tokens: 150 } });
+  usage.add({ input: 20, output: 25, cacheRead: 150, cacheWrite: 0, totalTokens: 195, reasoning: 10 });
+  assert.deepEqual(usage.finish(800), {
+    input: 280, output: 45, totalTokens: 325, cacheRead: 150, reasoning: 10, partial: false, durationMs: 800,
+  });
+  usage.add({ input: 100, output: 25, cacheRead: 0, cacheWrite: 0, totalTokens: 125 });
+  assert.equal(usage.finish(900).cacheRead, null);
+  usage.add({ totalTokens: 0 });
+  assert.equal(usage.finish(950).partial, true);
+  assert.deepEqual(collectTurnUsage().finish(500), { durationMs: 500 });
+});
 
 for (const name of ["deepseek", "glm"]) {
   test(`${name} streams a tool call, compacts, and reopens the same session`, { timeout: 30000 }, async (t) => {

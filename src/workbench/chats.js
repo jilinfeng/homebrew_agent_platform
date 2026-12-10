@@ -31,6 +31,7 @@ export async function chatHistory(workspaceId, id) {
       coalesce((
         SELECT jsonb_agg(jsonb_build_object(
           'id', r.id, 'model', r.model, 'prompt', r.prompt, 'answer', r.answer,
+          'thinkingLevel', r.thinking_level, 'thinking', r.thinking, 'usage', r.usage,
           'seq', r.seq, 'status', r.status, 'error', r.error,
           'canCancel', coalesce(r.actor_id = workbench_scope.actor() OR (SELECT workbench_scope.actor_role()) IN ('owner', 'admin'), false),
           'artifacts', coalesce((
@@ -45,7 +46,7 @@ export async function chatHistory(workspaceId, id) {
   return chat;
 }
 
-export async function createRun(workspaceId, { id, runId, model, locale, prompt, skillVersionId }) {
+export async function createRun(workspaceId, { id, runId, model, locale, prompt, skillVersionId, thinkingLevel }) {
   const title = Array.from(prompt.replace(/\s+/g, " ")).slice(0, 34).join("");
   return transaction(database(), async (client) => {
     await client.query(`
@@ -64,9 +65,10 @@ export async function createRun(workspaceId, { id, runId, model, locale, prompt,
     if (active.rowCount) throw new RequestError("busy", 409);
     const skill = await checkedSkillVersion(client, workspaceId, skillVersionId);
     const inserted = await client.query(`
-      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id, workspace_id, actor_id)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-      ON CONFLICT (id) DO NOTHING`, [runId, id, model, locale, prompt, skill, workspaceId, databaseScope()?.userId ?? null]);
+      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id, workspace_id, actor_id, thinking_level)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      ON CONFLICT (id) DO NOTHING`,
+    [runId, id, model, locale, prompt, skill, workspaceId, databaseScope()?.userId ?? null, thinkingLevel ?? null]);
     if (!inserted.rowCount) throw new RequestError("notFound", 404);
     await client.query("UPDATE p1_sessions SET updated_at = clock_timestamp() WHERE id = $1", [id]);
     return { id, runId };
@@ -139,15 +141,16 @@ export async function eventsPage(workspaceId, runId, after) {
 export async function appendRunEvent(client, runId, payload, { status, error, requireActiveActor = false } = {}) {
   const { rows: [run] } = await client.query(`
     WITH changed AS (
-      UPDATE p1_runs SET seq = seq + 1, answer = answer || $2,
-        status = coalesce($3, status), error = coalesce($4, error)
+      UPDATE p1_runs SET seq = seq + 1, answer = answer || $2, thinking = thinking || $3,
+        usage = coalesce($4, usage), status = coalesce($5, status), error = coalesce($6, error)
       WHERE id = $1 AND status IN ('queued', 'running')
-        AND (NOT $6 OR (NOT cancel_requested AND workbench_scope.run_allowed(actor_id)))
+        AND (NOT $8 OR (NOT cancel_requested AND workbench_scope.run_allowed(actor_id)))
       RETURNING id, seq, workspace_id
     )
     INSERT INTO p1_events(run_id, seq, payload, workspace_id)
-    SELECT id, seq, $5, workspace_id FROM changed RETURNING seq`,
-  [runId, payload.delta ?? "", status ?? null, error ?? null, JSON.stringify(payload), requireActiveActor]);
+    SELECT id, seq, $7, workspace_id FROM changed RETURNING seq`,
+  [runId, payload.delta ?? "", payload.thinkingDelta ?? "", payload.usage ?? null,
+    status ?? null, error ?? null, JSON.stringify(payload), requireActiveActor]);
   if (!run && !requireActiveActor) throw new Error("Cannot append to inactive run");
   return Boolean(run);
 }

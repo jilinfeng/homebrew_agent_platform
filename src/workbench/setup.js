@@ -88,6 +88,9 @@ try {
       if (!applied.has(scopeMigrationVersion)) {
         await applyMigration(client, scopeMigrationVersion, "./workspace-isolation.sql");
       }
+      if (!applied.has("chat-thinking.sql")) {
+        await applyMigration(client, "chat-thinking.sql", "./chat-thinking.sql");
+      }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`
         GRANT USAGE ON SCHEMA pgboss TO workbench_web, workbench_worker;
