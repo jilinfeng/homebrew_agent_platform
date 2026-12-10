@@ -125,6 +125,7 @@ export async function createWorker({
         observeRequest({
           followsTool,
           hasTools: Array.isArray(payload?.tools) && payload.tools.length > 0,
+          thinkingEnabled: payload?.thinking?.type === "enabled",
           hasReasoning: followsTool && typeof assistant?.reasoning_content === "string" &&
             assistant.reasoning_content.length > 0,
           toolStream: payload?.tool_stream === true,

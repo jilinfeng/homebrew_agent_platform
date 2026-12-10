@@ -9,6 +9,7 @@ import { createWorker, modelProfile } from "./worker.js";
 
 const toolName = "get_smoke_marker";
 const toolPrompt = `Call ${toolName} exactly once, then reply with the marker returned by the tool.`;
+const deepseekToolPrompt = `Before using any tool, determine whether 13³ + 14³ + 15³ is divisible by seven. Call ${toolName} exactly once only if it is, then reply with the marker returned by the tool.`;
 const compactionPrompt = [
   "Reply only with OK after reading this synthetic padding.",
   "alpha beta gamma delta ".repeat(1350),
@@ -41,6 +42,7 @@ async function prompt(session, text, timeoutMs, observeEvent) {
 }
 
 export async function runModelSmoke({ profile, runDir, timeoutMs = 120000 }) {
+  const deepseek = profile.provider === "deepseek";
   let lastMarker;
   const tool = {
     name: toolName,
@@ -53,7 +55,8 @@ export async function runModelSmoke({ profile, runDir, timeoutMs = 120000 }) {
     },
   };
   const requests = [];
-  const worker = await createWorker({ profile, runDir, tools: [tool], observeRequest: (request) => requests.push(request) });
+  const smokeProfile = deepseek ? { ...profile, thinkingLevel: "high" } : profile;
+  const worker = await createWorker({ profile: smokeProfile, runDir, tools: [tool], observeRequest: (request) => requests.push(request) });
   const events = { toolDeltas: 0, completedTools: 0, compactions: 0 };
 
   function observeEvent(event) {
@@ -73,13 +76,14 @@ export async function runModelSmoke({ profile, runDir, timeoutMs = 120000 }) {
     assert.deepEqual(session.getActiveToolNames(), [toolName]);
     const { toolDeltas, completedTools } = events;
     const requestStart = requests.length;
-    const text = await prompt(session, toolPrompt, timeoutMs, observeEvent);
+    const text = await prompt(session, deepseek ? deepseekToolPrompt : toolPrompt, timeoutMs, observeEvent);
     assert(events.toolDeltas > toolDeltas, "No streamed tool-call delta");
     assert.equal(events.completedTools, completedTools + 1, "Expected exactly one successful tool execution");
     assert(lastMarker && text.includes(lastMarker), "Model response did not contain the tool result");
     const followups = requests.slice(requestStart).filter((request) => request.followsTool && request.hasTools);
     assert(followups.length, "No provider follow-up request with tool output");
-    if (profile.provider === "deepseek") {
+    if (deepseek) {
+      assert(followups.every((request) => request.thinkingEnabled), "DeepSeek thinking mode was not enabled");
       assert(followups.every((request) => request.hasReasoning), "DeepSeek follow-up omitted reasoning_content");
     }
     if (profile.provider === "zai") {
@@ -113,7 +117,7 @@ export async function runModelSmoke({ profile, runDir, timeoutMs = 120000 }) {
     toolDeltas: events.toolDeltas,
     completedTools: events.completedTools,
     automaticCompactions: events.compactions,
-    reasoningReplay: profile.provider === "deepseek" ? true : undefined,
+    reasoningReplay: deepseek ? true : undefined,
     sessionReopened: true,
     sessionFile,
   };
