@@ -1,4 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { lookup } from "node:dns/promises";
+import { BlockList } from "node:net";
 import { join } from "node:path";
 import Type from "typebox";
 
@@ -8,36 +10,70 @@ const config = {
   provider: "deepseek",
   deepseekBaseUrl: "https://api.deepseek.com",
   webSearch: { allowedProviders: ["deepseek"] },
-  fetchRouting: { providers: ["deepseek"], allowRemoteHostedProviders: true },
-  fetch: { defaultMode: "readable", allowedModes: ["readable"] },
   toolActivation: "eager",
-  tools: { sourceCheck: { enabled: false }, getSearchContent: { enabled: false } },
+  tools: { fetchContent: { enabled: false }, sourceCheck: { enabled: false }, getSearchContent: { enabled: false } },
   githubClone: { enabled: false },
   githubPrIssue: { enabled: false },
   youtube: { enabled: false },
 };
 
-const toolInputs = {
-  web_search: {
-    description: "Search public web pages using DeepSeek. Returns sources with URLs.",
-    parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
-    providerArgs: ({ query }) => ({ query, provider: "deepseek", numResults: 3, includeContent: false, workflow: "none" }),
-  },
-  fetch_content: {
-    description: "Read a public webpage as Markdown using DeepSeek Fetch.",
-    parameters: Type.Object({ url: Type.String({ minLength: 1, maxLength: 4096 }) }, { additionalProperties: false }),
-    providerArgs: ({ url }) => {
-      const target = new URL(url);
-      if (!["https:", "http:"].includes(target.protocol) || target.username || target.password) {
-        throw new Error("fetch_content requires an HTTP(S) URL without credentials");
-      }
-      return { url: target.href, mode: "readable" };
-    },
-  },
-};
+const nonPublic = new BlockList();
+for (const [prefix, bits] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
+  ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24],
+  ["224.0.0.0", 3],
+]) nonPublic.addSubnet(prefix, bits);
+nonPublic.addSubnet("2001:db8::", 32, "ipv6");
+const globalIPv6 = new BlockList();
+globalIPv6.addSubnet("2000::", 3, "ipv6");
+
+async function publicUrl(value) {
+  const target = new URL(value);
+  if (!["https:", "http:"].includes(target.protocol) || target.username || target.password) {
+    throw new Error("fetch_content requires an HTTP(S) URL without credentials");
+  }
+  const hostname = target.hostname.replace(/^\[|\]$/g, "");
+  if (!hostname.includes(".") && !hostname.includes(":")) {
+    throw new Error("fetch_content requires a public web address");
+  }
+  const addresses = await lookup(hostname, { all: true });
+  if (addresses.length === 0 || addresses.some(({ address, family }) => family === 4
+    ? nonPublic.check(address)
+    : !globalIPv6.check(address, "ipv6") || nonPublic.check(address, "ipv6"))) {
+    throw new Error("fetch_content requires a public web address");
+  }
+  return target.href;
+}
+
+async function fetchDeepSeekPage(url, key, signal) {
+  const target = await publicUrl(url);
+  const timeout = AbortSignal.timeout(30000);
+  const response = await fetch(`${config.deepseekBaseUrl}/v1/tools/fetch`, {
+    method: "POST",
+    redirect: "error",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ url: target }),
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`DeepSeek Fetch returned HTTP ${response.status}`);
+  }
+  const page = await response.json();
+  if (typeof page?.content !== "string" || !page.content.trim()) {
+    throw new Error("DeepSeek Fetch returned no Markdown");
+  }
+  return {
+    url: target,
+    title: typeof page.title === "string" ? page.title : target,
+    content: page.content.trim().slice(0, 30000),
+  };
+}
 
 export async function loadDeepSeekWebExtension(runDir) {
-  if (!process.env.DEEPSEEK_API_KEY?.trim()) throw new Error("Missing DEEPSEEK_API_KEY");
+  const key = process.env.DEEPSEEK_API_KEY?.trim();
+  if (!key) throw new Error("Missing DEEPSEEK_API_KEY");
   if (process.env.DEEPSEEK_BASE_URL && process.env.DEEPSEEK_BASE_URL !== config.deepseekBaseUrl) {
     throw new Error("Web smoke requires the official DeepSeek API endpoint");
   }
@@ -50,22 +86,41 @@ export async function loadDeepSeekWebExtension(runDir) {
   process.env.PI_CODING_AGENT_DIR = configDir;
   const { default: extension } = await import("pi-web-access/dist/index.js");
 
-  return (pi) => extension({
-    ...pi,
-    registerCommand() {},
-    registerShortcut() {},
-    registerTool(tool) {
-      if (!webToolNames.includes(tool.name)) return;
-      const { description, parameters, providerArgs } = toolInputs[tool.name];
-      pi.registerTool({
-        ...tool,
-        description,
-        promptSnippet: description,
-        parameters,
-        execute(callId, args, signal, update, context) {
-          return tool.execute(callId, providerArgs(args), signal, update, context);
-        },
-      });
-    },
-  });
+  return (pi) => {
+    extension({
+      ...pi,
+      registerCommand() {},
+      registerShortcut() {},
+      registerTool(tool) {
+        if (tool.name !== "web_search") return;
+        const description = "Search public web pages using DeepSeek. Returns sources with URLs.";
+        pi.registerTool({
+          ...tool,
+          description,
+          promptSnippet: description,
+          parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
+          execute(callId, { query }, signal, update, context) {
+            return tool.execute(callId, { query, provider: "deepseek", numResults: 3, includeContent: false, workflow: "none" }, signal, update, context);
+          },
+        });
+      },
+    });
+
+    // pi-web-access 0.48 tries the source directly before its hosted fetch provider.
+    // Keep Search in the extension and call the official Fetch API for this tool.
+    pi.registerTool({
+      name: "fetch_content",
+      label: "DeepSeek Fetch",
+      description: "Read a public webpage as Markdown using DeepSeek Fetch.",
+      parameters: Type.Object({ url: Type.String({ minLength: 1, maxLength: 4096 }) }, { additionalProperties: false }),
+      async execute(_callId, { url }, signal) {
+        const page = await fetchDeepSeekPage(url, key, signal);
+        return {
+          content: [{ type: "text", text: page.content }],
+          structuredContent: { urls: [page] },
+          details: { provider: "deepseek", url: page.url },
+        };
+      },
+    });
+  };
 }

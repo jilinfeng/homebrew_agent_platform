@@ -8,7 +8,7 @@ npm test
 npm run smoke:qwen
 ```
 
-`npm test` 启动本地 OpenAI 兼容模拟服务，覆盖 DeepSeek 和 GLM 的流式工具调用、工具结果回传、自动压缩和 JSONL 重开。联网测试加载实际版本的插件，模拟官方两条 API 的响应，并核对请求端点和参数。Qwen 默认连接本机 `127.0.0.1:8000` 上的 oMLX，可通过 `QWEN_BASE_URL`、`QWEN_MODEL` 和 `QWEN_API_KEY` 指定另一个开发实例。
+`npm test` 启动本地 OpenAI 兼容模拟服务，覆盖 DeepSeek 和 GLM 的流式工具调用、工具结果回传、自动压缩和 JSONL 重开。联网测试通过实际版本的搜索插件和 Worker 的 Fetch 实现，模拟官方两条 API 的响应，并核对请求端点和参数。Qwen 默认连接本机 `127.0.0.1:8000` 上的 oMLX，可通过 `QWEN_BASE_URL`、`QWEN_MODEL` 和 `QWEN_API_KEY` 指定另一个开发实例。
 
 两个云模型用相同的 Worker 和验收流程。通过当前 shell 环境提供对应凭据，然后运行命令。
 
@@ -20,13 +20,13 @@ npm run smoke:qwen
 
 本地凭据文件目录 `keys/` 已从 Git 和 Docker 构建上下文排除。冒烟命令通过环境变量获取凭据。
 
-每次执行先调用只读随机标记工具，随后用合成内容触发自动压缩。程序检查 JSONL 已保存压缩条目，重开同一个会话并再次调用该工具。DeepSeek 检查带工具的后续请求是否回传思考字段，GLM 检查 `tool_stream`。输出记录对应的模型、端点和验收结果。默认把测试会话写到 Git 忽略的 `.p0-runs/`。
+每次执行先调用只读随机标记工具，随后用合成内容触发自动压缩。程序检查 JSONL 已保存压缩条目，重开同一个会话并再次调用该工具。DeepSeek 冒烟使用高思考等级和一题运算触发思考，检查首次调用和重开会话后带工具的请求都回传非空 `reasoning_content`。GLM 检查 `tool_stream`。输出记录模型、端点和结果。默认把测试会话写到 Git 忽略的 `.p0-runs/`。
 
 ## DeepSeek 联网冒烟
 
 在当前 shell 提供 `DEEPSEEK_API_KEY` 后运行 `npm run smoke:web`。默认由 DeepSeek 模型发起工具调用。也可运行 `npm run smoke:web -- qwen`，由本地 Qwen 发起同样的调用，Search 和 Fetch 仍使用官方 DeepSeek API。
 
-程序首先用 `web_search` 获取来源 URL，再用 `fetch_content` 读取所选链接。输出记录来源标题、URL、正文字符数和会话文件位置。插件配置由单次 Worker 进程生成，工具限于这两项，两个请求分别发出。
+程序首先用插件的 `web_search` 获取来源 URL，再用 Worker 的 `fetch_content` 将公开 URL 提交给 DeepSeek 官方 Fetch API。输出记录来源标题、URL、正文字符数和会话文件位置。工具限于这两项，Fetch 在提交前拒绝本地和非公开地址。
 
 ## Docker Compose 本地验证
 
@@ -40,4 +40,4 @@ docker compose run --rm pi-worker qwen
 
 云模型使用同一命令，将最后一个参数改成 `deepseek` 或 `glm`。联网冒烟使用 `docker compose run --rm pi-worker web`。Docker Desktop 下 Qwen 默认通过 `host.docker.internal` 访问宿主机。Linux 可通过 `QWEN_BASE_URL` 配置容器可访问的开发端点。
 
-P0 的 `pi-worker` 每次执行一个冒烟任务后退出。PostgreSQL 已纳入 Compose，业务数据使用独立持久卷。后续将 Web、数据库迁移和常驻队列 Worker 接入同一 Compose 项目。DeepSeek Search/Fetch 和 x86 脚本隔离的验收随后在部署机完成。
+P0 的 `pi-worker` 每次执行一个冒烟任务后退出。PostgreSQL 已纳入 Compose，业务数据使用独立持久卷。后续将 Web、数据库迁移和常驻队列 Worker 接入同一 Compose 项目。目标机的模型、联网、数据库及沙箱实测已归档。 [P0 验收记录](p0-validation.md)
