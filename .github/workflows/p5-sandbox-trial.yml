@@ -61,8 +61,9 @@ jobs:
             exit "$result"
           }
           trap cleanup EXIT
-          mkdir "$stage/spool"
+          mkdir "$stage/spool" "$stage/workbench"
           cp -R sandbox "$stage/bundle"
+          cp -a src package.json node_modules "$stage/workbench/"
           sudo chown -R 1000:1000 "$stage"
           session=(sudo -H -u "$P5_SANDBOX_TEST_USER" env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus P3_RUNNER_IMAGE=p5-native-sandbox:trial)
           "${session[@]}" /usr/bin/python3 "$stage/bundle/supervisor.py" --serve "$stage/spool" > "$RUNNER_TEMP/p5-sandbox-trial.log" 2>&1 &
@@ -73,10 +74,12 @@ jobs:
             sleep 0.5
           done
           sudo test -s "$stage/spool/ready.json"
-          "${session[@]}" P1_DATA_DIR="$stage/workspace" P3_SANDBOX_SPOOL="$stage/spool" "$(command -v node)" --input-type=module <<'JS'
+          "${session[@]}" P1_DATA_DIR="$stage/workspace" P3_SANDBOX_SPOOL="$stage/spool" P5_TEST_CHECKOUT="$stage/workbench" "$(command -v node)" --input-type=module <<'JS'
           import assert from "node:assert/strict";
-          import { fileDirectory, writeWorkspaceFile } from "./src/p1/files.js";
-          import { draftScript } from "./src/p3/scripts.js";
+          import { pathToFileURL } from "node:url";
+          const root = pathToFileURL(process.env.P5_TEST_CHECKOUT + "/");
+          const { fileDirectory, writeWorkspaceFile } = await import(new URL("src/p1/files.js", root));
+          const { draftScript } = await import(new URL("src/p3/scripts.js", root));
           const workspaceId = "67ea107c-cd05-4a2d-bfa1-e71207a4c340";
           await fileDirectory(workspaceId);
           await writeWorkspaceFile(workspaceId, "summary.txt", "One\nTwo\n");
