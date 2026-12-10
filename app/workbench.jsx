@@ -12,6 +12,7 @@ import AutomationPanel from "./automations.jsx";
 import Capabilities, { SkillOptions } from "./capabilities.jsx";
 import { capabilityCopy } from "./capability-copy.js";
 import { automationCopy } from "./automation-copy.js";
+import { clientUUID } from "./client-uuid.js";
 import { ArtifactCards, ArtifactDialog } from "./artifacts.jsx";
 
 const localeKey = "agent-workbench:locale";
@@ -497,10 +498,10 @@ export default function Workbench({ configuredModels = [] }) {
     if (!account || !prompt || sending || activeRun) return;
     setSending(true);
     setNotice(null);
-    const id = activeId ?? crypto.randomUUID();
-    const runId = crypto.randomUUID();
     const selectionAtSend = selection.current;
     try {
+      const id = activeId ?? clientUUID();
+      const runId = clientUUID();
       await api("/api/chat", { data: { id, runId, model, prompt, locale, skillVersionId: skillVersionId || null } });
       const chat = await api(`/api/workbench/chats/${id}`);
       if (selection.current === selectionAtSend) {
