@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
+import { clientUUID } from "./client-uuid.js";
 import { ArtifactCards } from "./artifacts.jsx";
 import { automationCopy } from "./automation-copy.js";
 import { capabilityCopy } from "./capability-copy.js";
@@ -124,7 +125,7 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
     setBusy(true);
     setError("");
     try {
-      const result = await api(url, { data: payload });
+      const result = await api(url, { data: typeof payload === "function" ? payload() : payload });
       done?.(result);
       setVersion((value) => value + 1);
     } catch (failure) {
@@ -136,8 +137,10 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
   }
 
   function newTask(task) {
-    formRequest.current ??= crypto.randomUUID();
-    return update(`${endpoint}/tasks`, { ...task, id: formRequest.current }, () => {
+    return update(`${endpoint}/tasks`, () => {
+      formRequest.current ??= clientUUID();
+      return { ...task, id: formRequest.current };
+    }, () => {
       formRequest.current = null;
       setOpenForm(false);
     });
@@ -147,13 +150,15 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
     if (inFlight.current) return;
     const storageKey = `agent-workbench:manual-run:${taskId}`;
     let id = pendingRuns.current.get(taskId);
-    if (!id) {
-      try { id = sessionStorage.getItem(storageKey); } catch {}
-      if (!id || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) id = crypto.randomUUID();
-      pendingRuns.current.set(taskId, id);
-      try { sessionStorage.setItem(storageKey, id); } catch {}
-    }
-    return update(`${endpoint}/tasks/${taskId}/run`, { id }, (result) => {
+    return update(`${endpoint}/tasks/${taskId}/run`, () => {
+      if (!id) {
+        try { id = sessionStorage.getItem(storageKey); } catch {}
+        if (!id || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) id = clientUUID();
+        pendingRuns.current.set(taskId, id);
+        try { sessionStorage.setItem(storageKey, id); } catch {}
+      }
+      return { id };
+    }, (result) => {
       if (result?.id !== id) throw new Error("unavailable");
       pendingRuns.current.delete(taskId);
       try { sessionStorage.removeItem(storageKey); } catch {}
