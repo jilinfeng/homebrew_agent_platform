@@ -1,4 +1,4 @@
-import { authentication } from "../../../../src/p1/auth.js";
+import { authentication } from "../../../../src/workbench/auth.js";
 
 export const runtime = "nodejs";
 

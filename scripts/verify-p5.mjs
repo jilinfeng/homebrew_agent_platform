@@ -221,9 +221,9 @@ await member("owner-b", b.workspaceId, "dual-a", "remove");
 
 const workerEnv = { ...process.env, PGUSER: "workbench_worker", PGPASSWORD: WORKBENCH_WORKER_DB_PASSWORD };
 const dispatch = spawn(process.execPath, ["--input-type=module", "-e", `
-  import { rawDatabase } from "./src/p1/database.js";
-  import { automationBoss } from "./src/p2/queue.js";
-  import { dispatchCronTasks } from "./src/p2/tasks.js";
+  import { rawDatabase } from "./src/workbench/database.js";
+  import { automationBoss } from "./src/automations/queue.js";
+  import { dispatchCronTasks } from "./src/automations/tasks.js";
   const queue = await automationBoss().start();
   try {
     const minute = Math.floor(Date.now() / 60000) * 60000 + 60000;
@@ -236,7 +236,7 @@ const dispatch = spawn(process.execPath, ["--input-type=module", "-e", `
   }
 `], { stdio: "inherit", env: workerEnv });
 assert.equal((await once(dispatch, "exit"))[0], 0);
-const worker = spawn(process.execPath, ["src/p1/run-worker.js"], { stdio: "inherit", env: workerEnv });
+const worker = spawn(process.execPath, ["src/orchestrator/run-worker.js"], { stdio: "inherit", env: workerEnv });
 try {
   const chatRun = (run, options) => json(`${api}/chats/${run.id}`, options).then((chat) =>
     chat.runs.find(({ id }) => id === run.runId));

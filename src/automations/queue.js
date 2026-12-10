@@ -1,5 +1,5 @@
 import { PgBoss } from "pg-boss";
-import { rawDatabase } from "../p1/database.js";
+import { rawDatabase } from "../workbench/database.js";
 
 export const runQueue = "workbench-briefing-run";
 export const triggerQueue = "workbench-briefing-trigger";

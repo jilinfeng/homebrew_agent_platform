@@ -1,9 +1,9 @@
-import { RequestError, uuid } from "../../../../src/p1/chats.js";
-import { json, requestJson, requireManager, workbenchHandler } from "../../../../src/p1/http.js";
-import { downloadReport } from "../../../../src/p2/reports.js";
+import { RequestError, uuid } from "../../../../src/workbench/chats.js";
+import { json, requestJson, requireManager, workbenchHandler } from "../../../../src/workbench/http.js";
+import { downloadReport } from "../../../../src/automations/reports.js";
 import {
   automationHistory, cancelAutomationRun, createTask, runBriefingFromChat, runTaskNow, setTaskPaused,
-} from "../../../../src/p2/tasks.js";
+} from "../../../../src/automations/tasks.js";
 
 export const runtime = "nodejs";
 

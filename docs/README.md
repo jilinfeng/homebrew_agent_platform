@@ -53,6 +53,18 @@ docker compose --profile web up --build -d
 
 - **P4–P5** · 个人版发布、备份与恢复、多租户隔离。
 
+## 源码目录
+
+| 目录 | 职责 |
+| --- | --- |
+| [`app/`](../app/) | Next.js 页面和 HTTP API 路由。 |
+| [`src/workbench/`](../src/workbench/) | 登录、工作区成员、聊天记录与流式事件、工作区文件、产物预览与下载、数据库初始化。 |
+| [`src/orchestrator/`](../src/orchestrator/) | 后台 Worker 入口，领取和执行聊天任务，启动自动化任务消费者。 |
+| [`src/agent-runtime/`](../src/agent-runtime/) | Pi 会话、模型配置、联网工具和运行时冒烟检查。 |
+| [`src/automations/`](../src/automations/) | 定时任务、队列、后台简报和报告发布。 |
+| [`src/capabilities/`](../src/capabilities/) | 工作区技能、记忆、MCP 连接器和脚本能力。 |
+| [`sandbox/`](../sandbox/) | Linux 脚本沙箱和宿主机运行器。 |
+
 ## 开发与文档
 
 本地开发使用 Node.js `22.22.0` 和 npm `10.9.4`。在仓库根目录运行 `npm ci --ignore-scripts --no-audit --no-fund` 安装依赖。`npm test` 运行自动化测试，`npm run build:web` 检查 Web 生产构建。

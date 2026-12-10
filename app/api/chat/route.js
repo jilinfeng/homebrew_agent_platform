@@ -1,5 +1,5 @@
-import { createRun, models, RequestError, uuid } from "../../../src/p1/chats.js";
-import { json, requestJson, workbenchHandler } from "../../../src/p1/http.js";
+import { createRun, models, RequestError, uuid } from "../../../src/workbench/chats.js";
+import { json, requestJson, workbenchHandler } from "../../../src/workbench/http.js";
 import { defaultLocale, isLocale } from "../../i18n.js";
 
 export const runtime = "nodejs";

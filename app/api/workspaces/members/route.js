@@ -1,5 +1,5 @@
-import { json, requestJson, requireManager, workbenchHandler } from "../../../../src/p1/http.js";
-import { changeMember, listMembers } from "../../../../src/p5/members.js";
+import { json, requestJson, requireManager, workbenchHandler } from "../../../../src/workbench/http.js";
+import { changeMember, listMembers } from "../../../../src/workbench/members.js";
 
 export const runtime = "nodejs";
 export const GET = workbenchHandler(async () => {

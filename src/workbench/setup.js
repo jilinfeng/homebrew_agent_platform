@@ -2,11 +2,22 @@ import { getMigrations } from "better-auth/db/migration";
 import { readFile } from "node:fs/promises";
 import { createAuth } from "./auth.js";
 import { database, transaction } from "./database.js";
-import { migrateLegacyReports } from "../p2/reports.js";
-import { migrateAutomationQueue } from "../p2/queue.js";
+import { migrateLegacyReports } from "../automations/reports.js";
+import { migrateAutomationQueue } from "../automations/queue.js";
+
+// Keep the migration IDs already recorded in deployed databases.
+const migrations = [
+  ["schema.sql", "./schema.sql"],
+  ["preview.sql", "./preview.sql"],
+  ["../p2/schema.sql", "../automations/schema.sql"],
+  ["../p2/cron-cursor.sql", "../automations/cron-cursor.sql"],
+  ["../p3/schema.sql", "../capabilities/schema.sql"],
+  ["artifacts.sql", "./artifacts.sql"],
+  ["automation-artifacts.sql", "./automation-artifacts.sql"],
+];
+const scopeMigrationVersion = "../p5/schema.sql";
 
 const pool = database();
-const scopeMigration = "../p5/schema.sql";
 
 async function configureRuntimeRoles(client) {
   const roles = [
@@ -41,11 +52,11 @@ async function configureRuntimeRoles(client) {
   });
 }
 
-async function applyMigration(client, migration) {
-  const schema = await readFile(new URL(migration, import.meta.url), "utf8");
+async function applyMigration(client, version, file) {
+  const schema = await readFile(new URL(file, import.meta.url), "utf8");
   await transaction(client, async (connection) => {
     await connection.query(schema);
-    await connection.query("INSERT INTO p1_schema_migrations(version) VALUES ($1)", [migration]);
+    await connection.query("INSERT INTO p1_schema_migrations(version) VALUES ($1)", [version]);
   });
 }
 try {
@@ -63,18 +74,20 @@ try {
     try {
       await client.query("SELECT pg_advisory_lock(1100397)");
       await configureRuntimeRoles(client);
-      const migrations = await getMigrations(createAuth().options);
-      await migrations.runMigrations();
+      const authMigrations = await getMigrations(createAuth().options);
+      await authMigrations.runMigrations();
       await client.query("CREATE TABLE IF NOT EXISTS p1_schema_migrations (version text PRIMARY KEY)");
       const { rows } = await client.query("SELECT version FROM p1_schema_migrations");
       const applied = new Set(rows.map(({ version }) => version));
-      for (const migration of ["schema.sql", "preview.sql", "../p2/schema.sql", "../p2/cron-cursor.sql", "../p3/schema.sql", "artifacts.sql", "automation-artifacts.sql"]) {
-        if (applied.has(migration)) continue;
-        await applyMigration(client, migration);
+      for (const [version, file] of migrations) {
+        if (applied.has(version)) continue;
+        await applyMigration(client, version, file);
       }
       await migrateLegacyReports(client);
       await migrateAutomationQueue();
-      if (!applied.has(scopeMigration)) await applyMigration(client, scopeMigration);
+      if (!applied.has(scopeMigrationVersion)) {
+        await applyMigration(client, scopeMigrationVersion, "./workspace-isolation.sql");
+      }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`
         GRANT USAGE ON SCHEMA pgboss TO workbench_web, workbench_worker;

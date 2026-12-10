@@ -21,7 +21,7 @@ COPY skills ./skills
 RUN install -d -o node -g node -m 0700 /app/.p1-data /app/.p1-artifacts
 ENV NODE_ENV=production P1_DATA_DIR=/app/.p1-data
 USER node
-ENTRYPOINT ["node", "src/p1/run-worker.js"]
+ENTRYPOINT ["node", "src/orchestrator/run-worker.js"]
 
 FROM dependencies AS pi-worker
 COPY src ./src
@@ -29,5 +29,5 @@ COPY src ./src
 ENV P0_OUTPUT_DIR=/app/.p0-runs
 RUN install -d -o node -g node -m 0700 /app/.p0-runs
 USER node
-ENTRYPOINT ["node", "src/smoke.js"]
+ENTRYPOINT ["node", "src/agent-runtime/smoke.js"]
 CMD ["qwen"]

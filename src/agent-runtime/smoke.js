@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import Type from "typebox";
 import { loadDeepSeekWebExtension, webToolNames } from "./web-access.js";
-import { createWorker, modelProfile } from "./worker.js";
+import { createWorker, modelProfile } from "./pi-session.js";
 
 const toolName = "get_smoke_marker";
 const toolPrompt = `Call ${toolName} exactly once, then reply with the marker returned by the tool.`;
@@ -182,7 +182,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const web = mode === "web";
     profile = modelProfile(web ? process.argv[3] ?? "deepseek" : mode);
     if (!profile.apiKey) throw new Error(`Missing ${profile.keyName}`);
-    const outputDir = process.env.P0_OUTPUT_DIR || join(import.meta.dirname, "..", ".p0-runs");
+    const outputDir = process.env.P0_OUTPUT_DIR || join(import.meta.dirname, "..", "..", ".p0-runs");
     await mkdir(outputDir, { recursive: true, mode: 0o700 });
     const runDir = await mkdtemp(join(outputDir, `${mode}-`));
     const result = await (web ? runWebSmoke : runModelSmoke)({ profile, runDir });
