@@ -1,5 +1,6 @@
 import { createRun, models, RequestError, uuid } from "../../../src/workbench/chats.js";
 import { json, requestJson, workbenchHandler } from "../../../src/workbench/http.js";
+import { thinkingLevels } from "../../../src/agent-runtime/thinking.js";
 import { defaultLocale, isLocale } from "../../i18n.js";
 
 export const runtime = "nodejs";
@@ -13,7 +14,11 @@ export const POST = workbenchHandler(async (request, workspaceId) => {
       !prompt || prompt.length > 12000 || !isLocale(locale) || !models.includes(input.model)) {
     throw new RequestError("invalidMessage", 400);
   }
+  if (input.thinkingLevel !== undefined && !thinkingLevels[input.model].includes(input.thinkingLevel)) {
+    throw new RequestError("invalidThinking", 400);
+  }
   return json(await createRun(workspaceId, {
-    id: input.id.toLowerCase(), runId: input.runId.toLowerCase(), model: input.model, prompt, locale, skillVersionId: input.skillVersionId,
+    id: input.id.toLowerCase(), runId: input.runId.toLowerCase(), model: input.model, prompt, locale,
+    skillVersionId: input.skillVersionId, thinkingLevel: input.thinkingLevel,
   }), 202);
 }, { mutation: true });

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  ArrowDownRight, ArrowUp, CalendarDays, ChevronRight, FolderOpen, House, Languages, LibraryBig, ListTodo, LogOut,
+  ArrowDownRight, ArrowUp, Brain, CalendarDays, ChevronRight, FolderOpen, House, Languages, LibraryBig, ListTodo, LogOut,
   Mail, Menu, MessageCircle, Plus, Search, Sparkles, Square, X,
 } from "lucide-react";
 import { brandName, defaultLocale, isLocale, translations } from "./i18n.js";
@@ -15,6 +15,7 @@ import { automationCopy } from "./automation-copy.js";
 import { clientUUID } from "./client-uuid.js";
 import MembersDialog, { memberCopy } from "./members.jsx";
 import { ArtifactCards, ArtifactDialog } from "./artifacts.jsx";
+import { defaultThinkingLevels, thinkingLevels } from "../src/agent-runtime/thinking.js";
 
 const localeKey = "agent-workbench:locale";
 const previewKey = "home-agent-workbench:v1";
@@ -136,7 +137,7 @@ function SearchDialog({ onClose, onSelect, locale, copy, api }) {
   );
 }
 
-function Composer({ draft, inputRef, generating, canStop, busy, model, models, onModel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy }) {
+function Composer({ draft, inputRef, generating, canStop, busy, model, models, onModel, thinkingLevel, onThinkingLevel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy }) {
   return (
     <form className="composer" onSubmit={onSend}>
       <textarea
@@ -156,6 +157,13 @@ function Composer({ draft, inputRef, generating, canStop, busy, model, models, o
             <span aria-hidden="true" />
             <select value={model} onChange={(event) => onModel(event.target.value)} aria-label={copy.model} disabled={busy}>
               {models.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>
+          <label className="model-chip thinking-chip" title={copy.thinkingLevel}>
+            <Brain size={13} aria-hidden="true" />
+            <select value={thinkingLevel} aria-label={copy.thinkingLevel} disabled={busy}
+              onChange={(event) => onThinkingLevel(event.target.value)}>
+              {thinkingLevels[model].map((level) => <option value={level} key={level}>{copy.thinkingLevels[level]}</option>)}
             </select>
           </label>
           {skills.some(({ enabled }) => enabled) && <label className="model-chip composer-skill">
@@ -307,6 +315,61 @@ function SourceLink({ href, children }) {
 
 const markdownComponents = { a: SourceLink, img: ({ alt }) => alt };
 
+function ThinkingPanel({ run, active, copy }) {
+  const live = active && !run.answer.trim();
+  const [choice, setChoice] = useState(null);
+  const open = choice?.live === live ? choice.open : live;
+  const content = useRef(null);
+  const follow = useRef(true);
+  const id = `thinking-${run.id}`;
+
+  useEffect(() => {
+    const element = content.current;
+    if (live && open && follow.current) element.scrollTop = element.scrollHeight;
+  }, [run.thinking, live, open]);
+
+  return (
+    <div className="thinking-panel">
+      <button type="button" className="thinking-toggle" aria-expanded={open} aria-controls={id}
+        onClick={() => {
+          if (!live && !open) content.current.scrollTop = 0;
+          setChoice({ live, open: !open });
+        }}>
+        {live && <span className="thinking-indicator" aria-hidden="true" />}
+        {live ? copy.thinkingNow : copy.thinking}
+        <ChevronRight size={14} aria-hidden="true" />
+      </button>
+      <div id={id} className="thinking-body" ref={content} hidden={!open} tabIndex={open ? 0 : undefined} onScroll={(event) => {
+        const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
+        follow.current = scrollHeight - scrollTop - clientHeight < 24;
+      }}>{run.thinking}</div>
+    </div>
+  );
+}
+
+function TurnUsage({ usage, locale, copy }) {
+  const number = new Intl.NumberFormat(locale);
+  const seconds = new Intl.NumberFormat(locale, { style: "unit", unit: "second", maximumFractionDigits: 1 });
+  const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 });
+  const cacheHit = usage.cacheRead != null && usage.input > 0
+    ? copy.cacheHit(percent.format(usage.cacheRead / usage.input))
+    : copy.cacheUnavailable;
+  return (
+    <ul className="turn-usage" role="list" aria-label={copy.turnUsage}>
+      {usage.totalTokens ? (
+        <>
+          <li>{copy.totalTokens(number.format(usage.totalTokens))}</li>
+          <li>{copy.tokenBreakdown(number.format(usage.input), number.format(usage.output))}</li>
+          {usage.reasoning > 0 && <li>{copy.reasoningTokens(number.format(usage.reasoning))}</li>}
+          <li>{cacheHit}</li>
+          {usage.partial && <li>{copy.usagePartial}</li>}
+        </>
+      ) : <li>{copy.usageUnavailable}</li>}
+      <li>{seconds.format(usage.durationMs / 1000)}</li>
+    </ul>
+  );
+}
+
 export default function Workbench({ configuredModels = [] }) {
   const configured = [...new Set(configuredModels)].flatMap((id) => modelLabels.filter(([name]) => id === name));
   const models = configured.length ? configured : modelLabels;
@@ -326,6 +389,7 @@ export default function Workbench({ configuredModels = [] }) {
   const [current, setCurrent] = useState(null);
   const [activeId, setActiveId] = useState(null);
   const [model, setModel] = useState(defaultModel);
+  const [thinkingByModel, setThinkingByModel] = useState(defaultThinkingLevels);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
@@ -342,6 +406,7 @@ export default function Workbench({ configuredModels = [] }) {
   const [importing, setImporting] = useState(false);
   const inputRef = useRef(null);
   const bottomRef = useRef(null);
+  const followChat = useRef(true);
   const selection = useRef(0);
   const copy = translations[locale];
   const skillCopy = capabilityCopy[locale];
@@ -458,8 +523,11 @@ export default function Workbench({ configuredModels = [] }) {
           const known = new Map(visible.runs.map((run) => [run.id, run]));
           return { ...chat, runs: chat.runs.map((run) => (known.get(run.id)?.seq > run.seq ? known.get(run.id) : run)) };
         });
-        const savedModel = chat.runs.at(-1)?.model;
+        const { model: savedModel, thinkingLevel: savedLevel } = chat.runs.at(-1) ?? {};
         setModel(models.some(([id]) => id === savedModel) ? savedModel : defaultModel);
+        if (thinkingLevels[savedModel]?.includes(savedLevel)) {
+          setThinkingByModel((levels) => ({ ...levels, [savedModel]: savedLevel }));
+        }
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
@@ -487,8 +555,9 @@ export default function Workbench({ configuredModels = [] }) {
         setCurrent((chat) => chat ? {
           ...chat,
           runs: chat.runs.map((run) => run.id === id && seq > run.seq
-            ? { ...run, seq, answer: run.answer + (event.delta || ""), status: event.status || run.status,
-              error: event.error, artifacts: event.artifacts ?? run.artifacts }
+            ? { ...run, seq, answer: run.answer + (event.delta ?? ""),
+              thinking: (run.thinking ?? "") + (event.thinkingDelta ?? ""), status: event.status || run.status,
+              error: event.error, artifacts: event.artifacts ?? run.artifacts, usage: event.usage ?? run.usage }
             : run),
         } : chat);
         if (event.status && !activeStatuses.includes(event.status)) {
@@ -507,7 +576,9 @@ export default function Workbench({ configuredModels = [] }) {
     return () => { closed = true; clearTimeout(reconnect); connection?.close(); };
   }, [activeRun?.id, workspaceId]);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [current]);
+  useEffect(() => {
+    if (followChat.current) bottomRef.current?.scrollIntoView({ block: "end" });
+  }, [current]);
 
   function selectWorkspace(id) {
     if (id === workspaceId || !workspaces.some((item) => item.id === id)) return;
@@ -526,6 +597,7 @@ export default function Workbench({ configuredModels = [] }) {
 
   function selectChat(id) {
     selection.current += 1;
+    followChat.current = true;
     setAutomationOpen(false);
     setCapabilitiesOpen(false);
     setSkillVersionId("");
@@ -553,10 +625,13 @@ export default function Workbench({ configuredModels = [] }) {
     try {
       const id = activeId ?? clientUUID();
       const runId = clientUUID();
-      await api("/api/chat", { data: { id, runId, model, prompt, locale, skillVersionId: skillVersionId || null } });
+      await api("/api/chat", { data: {
+        id, runId, model, prompt, locale, skillVersionId: skillVersionId || null, thinkingLevel: thinkingByModel[model],
+      } });
       const chat = await api(`/api/workbench/chats/${id}`);
       if (selection.current === selectionAtSend) {
         if (id !== activeId) { setActiveId(id); storeSelectedChat(id); }
+        followChat.current = true;
         setCurrent(chat);
         setDraft("");
       }
@@ -638,6 +713,7 @@ export default function Workbench({ configuredModels = [] }) {
 
   const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)} canStop={activeRun?.canCancel}
     busy={!workspace || sending || Boolean(activeRun) || Boolean(activeId && !current)} model={model} models={models} onModel={setModel}
+    thinkingLevel={thinkingByModel[model]} onThinkingLevel={(level) => setThinkingByModel((levels) => ({ ...levels, [model]: level }))}
     onDraft={setDraft} onSend={send} onStop={stop} copy={copy} skills={capabilities?.skills ?? []}
     skillVersionId={skillVersionId} onSkill={setSkillVersionId} skillCopy={skillCopy} />;
 
@@ -663,18 +739,23 @@ export default function Workbench({ configuredModels = [] }) {
             onPreviewArtifact={setArtifactId} capabilities={capabilities} />
         ) : current ? (
           <div className="chat-view">
-            <div className="messages" aria-label={copy.chatContent}>
+            <div className="messages" aria-label={copy.chatContent} onScroll={(event) => {
+              const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
+              followChat.current = scrollHeight - scrollTop - clientHeight < 80;
+            }}>
               <div className="message-column">
                 {current.runs.map((run) => (
                   <div className="chat-turn" key={run.id}>
                     <div className="user-turn"><p>{run.prompt}</p></div>
-                    {(run.answer || run.artifacts?.length > 0 || activeStatuses.includes(run.status)) && (
+                    {(run.answer || run.thinking || run.usage || run.artifacts?.length > 0 || activeStatuses.includes(run.status)) && (
                       <div className="assistant-turn">
                         <span className="assistant-mark"><Sparkles size={16} strokeWidth={1.8} /></span>
                         <div className="assistant-content">
-                          {run.answer && <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{run.answer}</ReactMarkdown>}
-                          {!run.answer && activeStatuses.includes(run.status) && <span className="generating-label" role="status">{copy.generating}</span>}
+                          {run.thinking && <ThinkingPanel run={run} active={activeStatuses.includes(run.status)} copy={copy} />}
+                          {run.answer && <div className="assistant-answer"><ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{run.answer}</ReactMarkdown></div>}
+                          {!run.answer && !run.thinking && activeStatuses.includes(run.status) && <span className="generating-label" role="status">{copy.generating}</span>}
                           {run.artifacts?.length > 0 && <ArtifactCards artifacts={run.artifacts} locale={locale} onPreview={setArtifactId} />}
+                          {run.usage && <TurnUsage usage={run.usage} locale={locale} copy={copy} />}
                         </div>
                       </div>
                     )}

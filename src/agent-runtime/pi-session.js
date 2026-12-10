@@ -9,6 +9,7 @@ import {
   SettingsManager,
   stripFrontmatter,
 } from "@earendil-works/pi-coding-agent";
+import { defaultThinkingLevels } from "./thinking.js";
 
 const glmEndpoints = {
   coding: "https://api.z.ai/api/coding/paas/v4",
@@ -17,14 +18,15 @@ const glmEndpoints = {
   "standard-cn": "https://open.bigmodel.cn/api/paas/v4",
 };
 
-export function modelProfile(name, env = process.env) {
+export function modelProfile(name, env = process.env, thinkingLevel) {
   if (name === "qwen") {
     return {
       provider: "p0-local",
       id: env.QWEN_MODEL || "dsif2012-Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
       baseUrl: env.QWEN_BASE_URL || "http://127.0.0.1:8000/v1",
       apiKey: env.QWEN_API_KEY || "local",
-      thinkingLevel: "off",
+      thinkingLevel: thinkingLevel === "on" ? "low" : defaultThinkingLevels.qwen,
+      ...(thinkingLevel !== undefined && { thinkingFormat: "qwen-chat-template" }),
     };
   }
 
@@ -34,7 +36,7 @@ export function modelProfile(name, env = process.env) {
       id: "deepseek-flash",
       apiKey: env.DEEPSEEK_API_KEY,
       keyName: "DEEPSEEK_API_KEY",
-      thinkingLevel: "low",
+      thinkingLevel: thinkingLevel ?? defaultThinkingLevels.deepseek,
     };
   }
 
@@ -50,7 +52,7 @@ export function modelProfile(name, env = process.env) {
       baseUrl: glmEndpoints[mode],
       apiKey: env[keyName],
       keyName,
-      thinkingLevel: "low",
+      thinkingLevel: thinkingLevel ?? defaultThinkingLevels.glm,
     };
   }
 
@@ -58,7 +60,7 @@ export function modelProfile(name, env = process.env) {
 }
 
 export async function createWorker({
-  profile, runDir, tools = [], extensionFactories = [], extensionTools = [], observeRequest,
+  profile, runDir, tools = [], extensionFactories = [], extensionTools = [], observeRequest, observeUsage,
   smokeContext = true, workspaceSkill,
   systemPrompt = "You are a smoke-test assistant. Follow the user's exact tool and response instructions.",
 }) {
@@ -84,7 +86,10 @@ export async function createWorker({
     id: profile.id,
     name: profile.id,
     api: "openai-completions",
-    reasoning: false,
+    reasoning: Boolean(profile.thinkingFormat),
+    ...(profile.thinkingFormat && {
+      compat: { thinkingFormat: profile.thinkingFormat, supportsReasoningEffort: false },
+    }),
     input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
@@ -141,7 +146,12 @@ export async function createWorker({
         }),
       ].join("\n\n");
     } : undefined,
-    extensionFactories: [...extensionFactories, ...(observeRequest ? [(pi) => {
+    extensionFactories: [...extensionFactories, ...(observeUsage ? [(pi) => {
+      pi.on("provider_stream_event", ({ data }) => {
+        const usage = data?.usage ?? data?.choices?.[0]?.usage;
+        if (usage) observeUsage(usage);
+      });
+    }] : []), ...(observeRequest ? [(pi) => {
       pi.on("before_provider_request", ({ payload }) => {
         const messages = Array.isArray(payload?.messages) ? payload.messages : [];
         const lastToolIndex = messages.findLastIndex((message) => message.role === "tool");
