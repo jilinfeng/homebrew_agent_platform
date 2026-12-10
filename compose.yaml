@@ -30,6 +30,22 @@ services:
     volumes:
       - smoke-runs:/app/.p0-runs
 
+  web:
+    profiles: [web]
+    build:
+      context: .
+      target: web
+    init: true
+    environment:
+      QWEN_BASE_URL: ${QWEN_BASE_URL:-http://host.docker.internal:8000/v1}
+      QWEN_MODEL: ${QWEN_MODEL:-dsif2012-Qwen4-35B-A3B-Uncensored-oQ4e-mtp}
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    volumes:
+      - web-sessions:/app/.p1-data
+
 volumes:
   postgres-data:
   smoke-runs:
+  web-sessions:
