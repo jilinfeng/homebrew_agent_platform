@@ -26,7 +26,7 @@
 
 - **Agent 内核。** 使用 Pi Agent SDK。业务步骤由系统提示词、用户任务描述和标准 Skill 驱动，Agent 通过工具调用循环执行，业务编排限定在提示词和 Skill 这两种形式。
 
-- **搜索接入。** 复用已有的 DeepSeek 官方搜索，通过 `pi-web-access` 接入 Pi Worker。`web_search` 走 Search API，`fetch_content` 走 Fetch API。聊天和定时任务共用搜索配置，凭据由 Worker 在服务端读取。
+- **搜索接入。** Pi Worker 通过 `pi-web-access` 将 `web_search` 接入 DeepSeek 官方 Search API，并直接通过官方 Fetch API 提供 `fetch_content`。聊天和定时任务共用这两项工具，凭据由 Worker 在服务端读取。
 
 - **轻量脚本沙箱。** 使用 Bubblewrap + systemd/cgroup v2，限制输入和输出目录，默认断网，超时后清理整个任务进程组。在 x86 部署机上与已启动守护进程、已预拉镜像的 Docker 做启动耗时对比，并验证目录隔离、默认断网和超时清理。
 
@@ -39,11 +39,11 @@
 | Agent、模型与会话 | 固定 Pi SDK `1.9.0` 作为验证基线，使用 `createAgentSession`、`ModelRuntime`、`SessionManager` 和自动压缩。 | Pi JSONL 保存完整会话和工具消息。工作台数据库保存归属、索引及运行信息。 [Pi SDK](https://docs.pi.dev/latest/sdk) · [压缩](https://docs.pi.dev/latest/compaction) |
 | 标准 Skill | 用 `ResourceLoader` 读取工作台登记的标准技能目录。交互支持自动匹配和手动指定，自动化可固定所选技能的版本。 | `SKILL.md` 需要 `name`、`description`，可随包保留 `references/`、`scripts/`、`assets/`。脚本通过受控工具运行。 [Pi Skill](https://docs.pi.dev/latest/skills) · [Agent Skills 标准](https://agentskills.io/specification) |
 | MCP | SDK 显式挂载 Pi 官方 `createMcpExtension()`，调用 `session.bindExtensions()`。先用固定的公开文档类服务验证，再支持管理员配置。 | 支持 stdio 和 Streamable HTTP。工作台按工作区分配服务、工具权限和凭据。stdio 服务器使用预登记命令和受限执行环境。 [Pi MCP](https://docs.pi.dev/latest/mcp) |
-| 联网搜索与网页读取 | Pi Worker 显式加载 `pi-web-access@0.48.0`。`web_search` 调用 DeepSeek 官方 Search API，`fetch_content` 调用 DeepSeek 官方 Fetch API。 | 聊天和定时任务使用同一个 Worker 的扩展加载、配置和凭据。`DEEPSEEK_API_KEY` 由服务端注入。 [插件发布版文档](https://github.com/nicobailon/pi-web-access/blob/v0.48.0/README.md) · [DeepSeek Search & Fetch](https://api-docs.deepseek.com/guides/search/) |
+| 联网搜索与网页读取 | Pi Worker 显式加载 `pi-web-access@0.48.0` 提供 `web_search`，并注册直调 DeepSeek 官方 Fetch API 的 `fetch_content`。 | 聊天和定时任务复用 Worker 工具及配置。`DEEPSEEK_API_KEY` 由服务端注入。 [插件发布版文档](https://github.com/nicobailon/pi-web-access/blob/v0.48.0/README.md) · [DeepSeek Search & Fetch](https://api-docs.deepseek.com/guides/search/) |
 | 跨会话长期记忆 | 用 PostgreSQL 存用户偏好和项目事实，支持查看、编辑、删除和按范围检索。记录来源、更新时间与可见范围。 | `pi-memory` `0.4.2` 加 qmd 可用于可信单用户的 Markdown 记忆试验。工作台的记忆采用请求级隔离，先用数据库范围过滤和关键词检索，验收中文偏好召回后再评估语义检索。 [pi-memory](https://github.com/jayzeng/pi-memory) · [qmd](https://github.com/tobi/qmd) |
 | 自动化与持久队列 | 用同一个 PostgreSQL 和 `pg-boss` 支持一次性、Cron、立即执行、暂停、运行记录和受控重试。 | `agents-cron` `0.18.2` 适合个人实例，它以系统 Cron、文件登记和独立 headless 会话工作。工作台使用数据库管理任务及运行状态。 [pg-boss 调度](https://pgboss.io/api/scheduling) · [agents-cron](https://github.com/fookhsu/agents-cron) |
 | 本地文件与脚本沙箱 | 脚本使用 Bubblewrap（`bwrap`）+ systemd/cgroup v2。Pi Worker 为每次执行启动独立的受限进程，并通过 systemd 单元限制 CPU、内存、进程数和运行时长。 | 沙箱仅挂载只读运行依赖、任务输入和可写输出，默认断网。模型调用和 DeepSeek 搜索由 Pi Worker 发起。本地文件工具继续限制在授权工作区。 [Bubblewrap](https://github.com/containers/bubblewrap) · [systemd 资源控制](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html) |
-| 响应式 Web、登录和运行流 | Next.js、AI SDK UI、Better Auth，同源 API 和 SSE。电脑和手机共用界面，浏览器重连后可按运行 ID 恢复展示。 | Pi 官方仓库的 P2 明确是将被替换的原型。社区 PI WEB 可作交互参考。工作台保有自己的会话、审批和自动化接口。 [AI SDK 流协议](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol) · [Better Auth](https://www.better-auth.com/docs/integrations/next) · [P2](https://github.com/earendil-works/pi/blob/main/apps/p2/README.md) · [PI WEB](https://pi-web.dev/) |
+| 响应式 Web、登录和运行流 | Next.js、Better Auth、同源 API 和 SSE。电脑和手机共用界面，浏览器用 EventSource 按运行 ID 和事件序号接续回复。 | 工作台保有自己的会话、审批和自动化接口。 [Better Auth](https://www.better-auth.com/docs/integrations/next) |
 
 # 运行与数据设计
 
@@ -51,7 +51,7 @@
 
 项目使用 GitHub 和 Gitflow。当前 `origin` 指向公开的 `jilinfeng/homebrew_agent_platform`。首次推送前确认仓库可见性，并根据可见性检查待推送分支及历史中的部署地址和环境配置。日常开发从 `develop` 拉出 `feature/*` 并通过 PR 合回，发布从 `develop` 拉出 `release/*`，验收后合入 `main` 并打版本标签，再同步回 `develop`。线上修复从 `main` 拉出 `hotfix/*`，修复后合回两个长期分支。GitHub Actions 验证 PR、构建镜像并从生产版本标签发布镜像。部署机由 Compose 按版本拉取和更新。 [Gitflow 与发布流程](../working/gitflow-and-deploy.md)
 
-交互请求先创建运行 ID，再由 Worker 获取会话执行权。每个 Pi 会话同一时刻只有一个写入者。Worker 将文本增量、工具状态、审批和完成信号转换为应用事件，按序号存储或回放。Pi 的 `agent_settled` 表示自动处理已结束，再结合最终响应和错误状态确定成功、失败或取消。断开网页连接可以继续运行，重连时从最后的事件序号补齐。 [Pi 事件](https://docs.pi.dev/latest/extensions) · [AI SDK 流协议](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol)
+交互请求先创建运行 ID，再由 Worker 获取会话执行权。每个 Pi 会话同一时刻只有一个写入者。P1 将文本增量和运行状态按序号持久化，后续接入工具进度和审批事件。Worker 等待 Pi 本轮处理完成，再结合最终响应和错误状态确定成功、失败或取消。断开网页连接后 Worker 继续运行，浏览器重连时从最后的事件序号补齐。 [Pi 事件](https://docs.pi.dev/latest/extensions)
 
 数据最小集合包括租户成员、工作区、会话索引、记忆、自动化定义、运行、运行事件和审批记录。Pi JSONL 按工作区保存在服务端目录，通过会话 ID 间接定位。数据库同时保存 `tenant_id` 和 `workspace_id`，由登录身份和服务端成员关系确定实际范围。数据库和 JSONL 随同工作区一起备份，验收时做一次恢复演练。
 
@@ -61,7 +61,7 @@
 
 # 分期执行与验收
 
-从 [分阶段执行清单](分阶段执行清单.md) 开始。当前处于 P0，最小 Worker 和本地冒烟已通过，两个云模型与部署机验收待完成。先用每日简报打通聊天和后台运行，再扩充能力和发布。
+P0 的 Worker 和 x86 部署条件、P1 的工作台聊天链路，以及 P2 的后台运行和每日简报已通过功能验收。接下来按计划扩充技能、MCP、长期记忆和登记脚本。 [分阶段执行清单](分阶段执行清单.md) · [P0 验收记录](../working/p0-validation.md) · [P1 验收记录](../working/p1-validation.md) · [P2 验收记录](../working/p2-validation.md)
 
 | 阶段 | 交付物 | 验收门槛 |
 | --- | --- | --- |
@@ -82,7 +82,7 @@
 
 ## 部署机联网工具验收
 
-验收在最终 x86 部署机上的 Pi Worker 执行。把 `DEEPSEEK_API_KEY` 注入 Worker 的服务环境，在该 Worker 的 `web-search.json` 中设置 `provider: "deepseek"`、`webSearch.allowedProviders: ["deepseek"]`、`fetchRouting.providers: ["deepseek"]` 和 `fetchRouting.allowRemoteHostedProviders: true`。P0 通过最小 Worker 执行第 1、2 项，P1 从工作台聊天复验，P2 验证第 3 项。 [插件配置](https://github.com/nicobailon/pi-web-access/blob/v0.48.0/README.md)
+验收在最终 x86 部署机上的 Pi Worker 执行。将 `DEEPSEEK_API_KEY` 注入 Worker 服务环境。Worker 生成的 `web-search.json` 将搜索供应商固定为 DeepSeek，并关闭插件内置 Fetch。Worker 校验公开 HTTP(S) URL 后，将其提交给 DeepSeek 官方 Fetch API。P0 已通过最小 Worker 验证第 1、2 项，P1 从工作台聊天复验，P2 验证第 3 项。 [插件配置](https://github.com/nicobailon/pi-web-access/blob/v0.48.0/README.md)
 
 1. **搜索。** 提交“用 `web_search` 查找 DeepSeek Search & Fetch 官方文档，返回标题和来源链接”。检查 Worker 的工具记录显示 `deepseek` 供应商，本次调用成功，结果中有可打开的来源 URL。
 
@@ -100,10 +100,10 @@
 
 3. **默认断网。** 用宿主机确认测试内网和公网端点均可达。将相同探测交给默认配置的脚本沙箱，验证 DNS 查询和到测试端点 IP 的直连均被阻断。另从聊天调用 DeepSeek 搜索，确认 Pi Worker 自己的联网路径正常。
 
-4. **超时清理。** 运行会派生后台子进程的测试脚本，使其超过任务时限。验证工作台将运行记录为超时，systemd 清理任务 cgroup 中的父进程和所有后代进程，临时执行目录按策略回收，运行记录与预期产物可查询。
+4. **超时清理。** 运行会派生后台子进程的测试脚本，使其超过任务时限。P0 核对 systemd 超时状态、任务 cgroup 内父进程和后代进程退出、产物保留至验收结束，以及临时目录回收。P3 从自动化入口复验，并核对工作台的运行记录和产物查询。
 
 # 首版端到端场景
 
 创建 `daily-briefing/SKILL.md`，写明找可信来源、用中文整理带链接的简报并写入 `reports/`。先从聊天运行，再从自动化页面登记为每天上海时间 9 点运行。关掉网页后确认 Worker 产出文件并保存状态，随后在手机上打开运行历史，核对来源、文件、耗时和失败记录。用同一个场景切换两个指定模型复测。
 
-已用 Pi SDK 1.9.0 和当前 Mac 的本地 Qwen OpenAI 兼容端点验证标准 Skill 发现、真实读取工具调用、工具结果回传，以及 Pi JSONL 重开。冒烟测试已分别在 Node.js 22.22.0 和 26.13.1 上通过，首版使用现有的 22.22.0。DeepSeek 与智谱的工具回传、压缩以及手机链路列入验收。 [DeepSeek 思考接口](https://api-docs.deepseek.com/guides/thinking_mode/) · [GLM-5.3-Flash](https://docs.z.ai/guides/vlm/glm-5.3-flash) · [Pi 模型配置](https://docs.pi.dev/latest/models-configuration)
+已用 Pi SDK 1.9.0 和当前 Mac 的本地 Qwen OpenAI 兼容端点验证标准 Skill 发现、真实读取工具调用、工具结果回传，以及 Pi JSONL 重开。冒烟测试已分别在 Node.js 22.22.0 和 26.13.1 上通过，首版使用现有的 22.22.0。DeepSeek 与智谱的工具回传和压缩已在 x86 Worker 验证，手机访问链路在工作台阶段复验。 [DeepSeek 思考接口](https://api-docs.deepseek.com/guides/thinking_mode/) · [GLM-5.3-Flash](https://docs.z.ai/guides/vlm/glm-5.3-flash) · [Pi 模型配置](https://docs.pi.dev/latest/models-configuration)

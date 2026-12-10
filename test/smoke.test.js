@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { runModelSmoke, runWebSmoke } from "../src/smoke.js";
+import { loadDeepSeekWebExtension } from "../src/web-access.js";
 import { modelProfile } from "../src/worker.js";
 
 const reasoning = "Use the requested read-only tool.";
@@ -102,7 +103,7 @@ for (const name of ["deepseek", "glm"]) {
   });
 }
 
-test("the pinned Web Access plugin sends separate DeepSeek Search and Fetch requests", { timeout: 30000 }, async (t) => {
+test("the Worker sends separate DeepSeek Search and Fetch requests", { timeout: 30000 }, async (t) => {
   const runDir = await mkdtemp(join(tmpdir(), "pi-web-test-"));
   t.after(() => rm(runDir, { recursive: true, force: true }));
   const env = ["DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "PI_CODING_AGENT_DIR"];
@@ -141,4 +142,13 @@ test("the pinned Web Access plugin sends separate DeepSeek Search and Fetch requ
   ]);
   assert.deepEqual(result.source, { title: "Search & Fetch", url: sourceUrl });
   assert.equal(result.markdownChars, markdown.length);
+
+  const extension = await loadDeepSeekWebExtension(runDir);
+  const tools = new Map();
+  extension({ on() {}, registerTool: (tool) => tools.set(tool.name, tool) });
+  const fetchContent = tools.get("fetch_content");
+  for (const url of ["http://127.0.0.1/", "http://[::1]/", "http://169.254.169.254/"]) {
+    await assert.rejects(fetchContent.execute("private-url", { url }), /requires a public web address/);
+  }
+  assert.equal(calls.length, 2);
 });

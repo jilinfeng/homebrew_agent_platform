@@ -1,65 +1,56 @@
 # Agent工作台
 
-Agent工作台是一个可以自托管的个人 AI 助手，面向家庭和个人的日常任务。你可以在浏览器里整理一份购物清单、规划周末、起草消息，或回到之前的会话继续讨论。
+Agent工作台是一个可以自托管的个人 AI 助手，面向家庭和个人的日常任务。你可以在浏览器里整理购物清单、规划周末、起草消息，也可以换一台设备继续之前的会话，或设定定时任务生成每日简报。
 
-项目想解决两个问题。第一，让日常对话和历史记录集中在一个可以随时回来的地方。第二，复用 Pi 的模型、会话和工具调用能力，把常用任务逐步变成可重复执行的流程。当前版本已提供本机单用户 Web 预览，使用本地 Qwen 对话。定时简报、知识资料和可复用技能按后续阶段接入。 [项目执行计划](plan/Agent工作台执行计划.md)
+工作台复用 Pi 的模型、会话和工具调用能力，通过 PostgreSQL 和常驻 Worker 保存执行状态，让聊天和后台任务在关闭网页后继续运行。 [项目执行计划](plan/Agent工作台执行计划.md)
 
 ## 当前已实现
 
-### P1 · Web 工作台预览
+### P2 · 后台任务与每日简报
+
+- 支持一次性、按 Cron 周期和立即运行的任务。可暂停定时触发、取消排队或生成中的运行，并查看运行历史。
+- 内置每日简报可以从聊天或定时任务触发。Worker 搜索并读取公开来源，生成附来源的中文 Markdown，完成后可在运行历史中查看和下载。
+
+[P2 后台任务使用手册](working/p2-automation.md)
+
+### P1 · Web 工作台
 
 | 功能 | 当前体验 |
 | --- | --- |
-| 新建任务与快捷草稿 | 可直接输入新任务，也可从购物清单、周末安排或消息起草开始。快捷入口填写可编辑的草稿。 |
-| 本地 Qwen 对话 | 文本边生成边显示，支持手动停止。回复可以显示 Markdown 列表、表格、代码和链接。 |
-| 最近会话与搜索 | 最近会话按更新时间显示，可按标题或消息内容查找。刷新浏览器后可恢复并继续原会话。 |
-| 中英文切换 | 导航、快捷任务、状态和错误提示随语言切换。浏览器记住语言偏好，后续回复默认采用所选语言，已有消息保留原文。 |
-| 响应式界面 | 桌面显示侧栏，窄屏使用抽屉导航。 |
+| 新建任务与快捷草稿 | 直接输入新任务，或从购物清单、周末安排、消息起草等可编辑草稿开始。 |
+| 模型与工具 | 在已配置的 Qwen、DeepSeek 和 GLM 之间切换。回复可以流式显示 Markdown，支持手动停止。联网搜索和网页读取使用 Worker 的 DeepSeek 凭据。 |
+| 登录与会话 | 登录同一账号即可跨设备查看会话，按标题和消息内容搜索。浏览器断线后可重新打开会话并接续生成。 |
+| 工作区文件 | 上传和下载 TXT、Markdown、CSV、JSON 文件。聊天可以在当前账号的工作区列出、读取和写入这些文件。 |
+| 中英文与移动端 | 界面和新回复跟随浏览器中选择的语言，历史消息保留原文。窄屏使用抽屉导航。 |
 
-浏览器保存用于显示和搜索的消息，服务端使用 Pi 的 JSONL 会话记录维持上下文。当前预览默认监听本机回环地址，历史可在同一浏览器中恢复。 [P1 预览与启动说明](working/p1-workbench.md)
+PostgreSQL 保存会话索引、运行和事件。Pi 的 JSONL 会话记录保存在工作区卷中，用于恢复对话上下文。 [P1 启动手册](working/p1-workbench.md)
 
 ### P0 · Agent 内核与工具验证
 
-- **Pi SDK。** 以 npm 依赖嵌入 Node.js Worker，提供模型会话、流式工具调用、自动压缩和 JSONL 会话重开能力。
-- **模型冒烟入口。** 提供 Qwen、DeepSeek Flash 和 GLM-5.3-Flash 命令，验证工具调用、工具结果回传、压缩和重开后的继续执行。真实 Qwen 已在本机和容器中验证，DeepSeek、GLM 已通过本地模拟测试，真实云端验收待完成。
-- **DeepSeek 联网冒烟。** Worker 通过 `pi-web-access` 分别调用 Search 和 Fetch，验证来源链接与 Markdown 正文。联网能力当前通过冒烟命令验证，Web 预览只连接 Qwen 对话。
-- **Compose 和 CI。** Web 预览、一次性 Pi Worker 和 PostgreSQL 17.12 已纳入 Docker Compose。CI 检查自动化测试、Web 生产构建和 Worker 镜像构建。当前 Web 会话使用浏览器存储与 JSONL。
+- Pi SDK 以 npm 依赖嵌入 Node.js Worker，提供模型会话、流式工具调用、自动压缩和 JSONL 会话重开。
+- 独立冒烟入口验证 Qwen、DeepSeek 和 GLM 的工具调用、结果回传及会话恢复。联网冒烟通过 DeepSeek Search 和 Fetch 验证来源链接和网页正文。
 
-[P0 冒烟命令与配置](working/p0-worker.md)
-
-## 待上线
-
-- **P1 后续** · 登录、跨设备会话、Web 模型切换、联网工具和授权工作区文件。
-- **P2** · 单次与周期任务、后台执行、运行历史和定时简报。
-- **P3** · 专家与技能、MCP、资料库与长期记忆、登记脚本和沙箱执行。
-- **P4–P5** · 个人版部署发布与恢复演练、多租户隔离。
-
-定时任务、专家与技能、资料库在当前界面中显示「待上线」。 [分阶段执行清单](plan/分阶段执行清单.md)
+[P0 冒烟命令与配置](working/p0-worker.md) · [P0 验收记录](working/p0-validation.md)
 
 ## 快速开始
 
-准备 Node.js `22.22.0` 和一个可用的 OpenAI 兼容 Qwen 推理服务。在仓库根目录安装依赖并启动 Web 预览。
+在仓库根目录将 `.env.example` 复制为 `.env`，设置 `POSTGRES_PASSWORD`、`BETTER_AUTH_SECRET` 和浏览器实际使用的 `BETTER_AUTH_URL`。按需配置 Worker 的模型凭据。使用本机 Qwen 时，可通过 `QWEN_BASE_URL`、`QWEN_MODEL` 和可选的 `QWEN_API_KEY` 配置连接，Compose 默认访问 `http://host.docker.internal:8000/v1`。每日简报需要 `DEEPSEEK_API_KEY`。 [模型与账号配置](working/p1-workbench.md)
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm run dev:web
+docker compose --profile web up --build -d
 ```
 
-打开 [本机工作台](http://127.0.0.1:3000/)。默认 Qwen 端点为 `http://127.0.0.1:8000/v1`。可用 `QWEN_BASE_URL` 和 `QWEN_MODEL` 分别覆盖默认端点与模型 ID。推理服务需要鉴权时设置 `QWEN_API_KEY`。 [本机配置](working/p1-workbench.md)
+按 [P1 启动手册](working/p1-workbench.md) 创建账号后，打开 [本机工作台](http://127.0.0.1:3000/) 登录。Compose 会启动 PostgreSQL、数据库迁移、Next.js 和常驻 Pi Worker。Web 端口默认监听宿主机的 `127.0.0.1:3000`，可用 `WEB_PORT` 修改，并同步更新 `BETTER_AUTH_URL`。 [Compose 配置](../compose.yaml)
 
-### 使用 Docker Compose
+## 待上线
 
-把 `.env.example` 复制为 `.env`，填写 Compose 所需的 `POSTGRES_PASSWORD`。如有需要，在同一文件配置 Qwen 端点和模型。Docker Desktop 默认通过 `host.docker.internal` 访问宿主机上的 Qwen。
-
-```sh
-docker compose --profile web up --build web
-```
-
-Web 端口默认仅监听宿主机的 `127.0.0.1:3000`，可用 `WEB_PORT` 修改。密钥通过服务端环境变量注入，`.env` 和 `keys/` 已排除出 Git。 [Compose 配置](../compose.yaml)
+- **P3** · 专家与技能、MCP、资料库与长期记忆、登记脚本和沙箱执行。
+- **P4–P5** · 个人版发布、备份与恢复、多租户隔离。
 
 ## 开发与文档
 
-- `npm test` 运行模型与联网工具的本地模拟测试，`npm run build:web` 检查 Web 生产构建。
-- [执行计划](plan/Agent工作台执行计划.md) 和 [分阶段执行清单](plan/分阶段执行清单.md) 记录技术方案、阶段目标及验收条件。
-- [开发和验收手册](working/) 记录 P0 冒烟、P1 预览和 [Gitflow 发布流程](working/gitflow-and-deploy.md)。日常开发通过功能分支与 PR 合入 `develop`，正式版本从 `main` 打标签。
+本地开发使用 Node.js `22.22.0` 和 npm `10.9.4`。在仓库根目录运行 `npm ci --ignore-scripts --no-audit --no-fund` 安装依赖。`npm test` 运行自动化测试，`npm run build:web` 检查 Web 生产构建。
+
+- [分阶段执行清单](plan/分阶段执行清单.md) 记录当前进度和各阶段的验收条件。
+- [开发和验收手册](working/) 收录启动说明、验收记录及 [Gitflow 发布流程](working/gitflow-and-deploy.md)。日常开发通过功能分支与 PR 合入 `develop`，正式版本从 `main` 打标签。
 - [归档](archive/) 保存已完成或被替代的文档。

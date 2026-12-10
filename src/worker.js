@@ -57,6 +57,7 @@ export function modelProfile(name, env = process.env) {
 
 export async function createWorker({
   profile, runDir, tools = [], extensionFactories = [], extensionTools = [], observeRequest,
+  smokeContext = true,
   systemPrompt = "You are a smoke-test assistant. Follow the user's exact tool and response instructions.",
 }) {
   if (!profile.apiKey) {
@@ -92,8 +93,7 @@ export async function createWorker({
     models: [{
       ...(builtIn ?? localModel),
       baseUrl,
-      contextWindow: 16384,
-      maxTokens: 4096,
+      ...(smokeContext || !builtIn ? { contextWindow: 16384, maxTokens: 4096 } : {}),
     }],
   });
   await runtime.setRuntimeApiKey(profile.provider, profile.apiKey);
@@ -102,7 +102,7 @@ export async function createWorker({
   const settings = SettingsManager.inMemory({
     retry: { enabled: false },
     cacheWarming: "off",
-    compaction: { enabled: true, reserveTokens: 12288, keepRecentTokens: 2048 },
+    ...(smokeContext ? { compaction: { enabled: true, reserveTokens: 12288, keepRecentTokens: 2048 } } : {}),
   });
   const resourceLoader = new DefaultResourceLoader({
     cwd,
@@ -125,6 +125,7 @@ export async function createWorker({
         observeRequest({
           followsTool,
           hasTools: Array.isArray(payload?.tools) && payload.tools.length > 0,
+          thinkingEnabled: payload?.thinking?.type === "enabled",
           hasReasoning: followsTool && typeof assistant?.reasoning_content === "string" &&
             assistant.reasoning_content.length > 0,
           toolStream: payload?.tool_stream === true,
@@ -136,10 +137,20 @@ export async function createWorker({
 
   return {
     model,
-    async openSession(sessionFile) {
+    async openSession(sessionFile, previousTurns = []) {
       const manager = sessionFile
         ? SessionManager.open(sessionFile, sessionDir, cwd)
         : SessionManager.create(cwd, sessionDir);
+      for (const { prompt, answer } of previousTurns) {
+        const timestamp = Date.now();
+        manager.appendMessage({ role: "user", content: prompt, timestamp });
+        if (answer) manager.appendMessage({
+          role: "assistant", content: [{ type: "text", text: answer }],
+          api: model.api, provider: model.provider, model: model.id, stopReason: "stop", timestamp,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        });
+      }
       const { session } = await createAgentSession({
         cwd,
         agentDir,
@@ -154,6 +165,10 @@ export async function createWorker({
       });
       try {
         await session.bindExtensions({});
+        if (!smokeContext && sessionFile) {
+          await session.setModel(model);
+          session.setThinkingLevel(profile.thinkingLevel);
+        }
       } catch (error) {
         session.dispose();
         throw error;

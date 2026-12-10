@@ -1,0 +1,52 @@
+import { cancelRun, chatHistory, importPreviewChat, recentChats, RequestError, uuid } from "../../../../src/p1/chats.js";
+import { listFiles, readWorkspaceFile, writeWorkspaceFile } from "../../../../src/p1/files.js";
+import { json, requestJson, streamEvents, workbenchHandler } from "../../../../src/p1/http.js";
+
+export const runtime = "nodejs";
+
+export const GET = workbenchHandler(async (request, workspaceId, { parts }) => {
+  const [resource, id, action] = parts;
+  if (resource === "chats" && parts.length === 1) {
+    const query = new URL(request.url).searchParams.get("q")?.trim() || "";
+    if (query.length > 200) throw new RequestError("invalidMessage", 400);
+    return json(await recentChats(workspaceId, query));
+  }
+  if (resource === "chats" && parts.length === 2 && uuid.test(id)) {
+    return json(await chatHistory(workspaceId, id));
+  }
+  if (resource === "runs" && parts.length === 3 && uuid.test(id) && action === "events") {
+    return streamEvents(request, workspaceId, id);
+  }
+  if (resource === "files" && parts.length === 1) {
+    const name = new URL(request.url).searchParams.get("name");
+    if (name === null) return json(await listFiles(workspaceId));
+    const text = await readWorkspaceFile(workspaceId, name);
+    return new Response(text, {
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+  throw new RequestError("notFound", 404);
+});
+
+export const POST = workbenchHandler(async (request, workspaceId, { parts }) => {
+  const [resource, id, action] = parts;
+  if (resource === "chats" && id === "import" && parts.length === 2) {
+    await importPreviewChat(workspaceId, await requestJson(request, 2600000));
+    return json({ ok: true });
+  }
+  if (resource === "runs" && parts.length === 3 && uuid.test(id) && action === "cancel") {
+    await cancelRun(workspaceId, id);
+    return json({ ok: true });
+  }
+  if (resource === "files" && parts.length === 1) {
+    const input = await requestJson(request, 430000);
+    await writeWorkspaceFile(workspaceId, input?.name, input?.content);
+    return json({ ok: true });
+  }
+  throw new RequestError("notFound", 404);
+}, { mutation: true });
