@@ -1,0 +1,9 @@
+.git
+.github
+.p0-runs
+.env
+.env.*
+keys/
+node_modules
+docs
+test

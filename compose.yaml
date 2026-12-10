@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: postgres:17.12-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-local_ai_agent}
+      POSTGRES_USER: ${POSTGRES_USER:-agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  pi-worker:
+    profiles: [smoke]
+    image: ${PI_WORKER_IMAGE:-local-ai-agent-worker:p0}
+    build: .
+    init: true
+    environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      ZAI_API_KEY: ${ZAI_API_KEY:-}
+      ZAI_CODING_CN_API_KEY: ${ZAI_CODING_CN_API_KEY:-}
+      ZAI_API_MODE: ${ZAI_API_MODE:-coding-cn}
+      QWEN_BASE_URL: ${QWEN_BASE_URL:-http://host.docker.internal:8000/v1}
+      QWEN_MODEL: ${QWEN_MODEL:-dsif2012-Qwen4-35B-A3B-Uncensored-oQ4e-mtp}
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+    volumes:
+      - smoke-runs:/app/.p0-runs
+
+volumes:
+  postgres-data:
+  smoke-runs:
