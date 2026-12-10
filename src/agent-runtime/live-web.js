@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { loadDeepSeekWebExtension, webToolNames } from "../web-access.js";
+import { loadDeepSeekWebExtension, webToolNames } from "./web-access.js";
 
 let tools;
 

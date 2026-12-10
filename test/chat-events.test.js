@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { streamEvents } from "../src/p1/http.js";
+import { streamEvents } from "../src/workbench/http.js";
 
 test("SSE rejects malformed and out-of-range cursors before querying the database", async () => {
   for (const [query, headers] of [

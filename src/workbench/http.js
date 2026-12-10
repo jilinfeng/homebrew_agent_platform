@@ -3,7 +3,7 @@ import { authentication, workbenchOrigins } from "./auth.js";
 import { activeStatuses, eventsPage, RequestError } from "./chats.js";
 import { InvalidFile } from "./files.js";
 import { databaseScope, withDatabaseScope } from "./database.js";
-import { automationRole, resolveWorkspace } from "../p5/members.js";
+import { automationRole, resolveWorkspace } from "./members.js";
 
 export function requireManager(scope = databaseScope()) {
   if (!automationRole(scope)) throw new RequestError("forbidden", 403);

@@ -4,9 +4,9 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { runModelSmoke, runWebSmoke } from "../src/smoke.js";
-import { loadDeepSeekWebExtension } from "../src/web-access.js";
-import { modelProfile } from "../src/worker.js";
+import { runModelSmoke, runWebSmoke } from "../src/agent-runtime/smoke.js";
+import { loadDeepSeekWebExtension } from "../src/agent-runtime/web-access.js";
+import { modelProfile } from "../src/agent-runtime/pi-session.js";
 
 const reasoning = "Use the requested read-only tool.";
 const sourceUrl = "https://93.184.215.14/search-and-fetch";

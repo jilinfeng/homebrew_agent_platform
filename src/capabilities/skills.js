@@ -1,7 +1,7 @@
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { RequestError, uuid } from "../p1/chats.js";
-import { database, transaction } from "../p1/database.js";
+import { RequestError, uuid } from "../workbench/chats.js";
+import { database, transaction } from "../workbench/database.js";
 
 const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const pathPattern = /^(references|assets|scripts)(?:\/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*)+$/u;

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { database, databaseScope, transaction, withDatabaseScope } from "../p1/database.js";
-import { models, RequestError, uuid } from "../p1/chats.js";
+import { database, databaseScope, transaction, withDatabaseScope } from "../workbench/database.js";
+import { models, RequestError, uuid } from "../workbench/chats.js";
 import { automationQueue, queueConnection, runQueue, triggerQueue } from "./queue.js";
-import { checkedSkillVersion } from "../p3/skills.js";
-import { scriptSettings, validateScriptRequest } from "../p3/scripts.js";
+import { checkedSkillVersion } from "../capabilities/skills.js";
+import { scriptSettings, validateScriptRequest } from "../capabilities/scripts.js";
 import { cronOccurrence } from "./cron.js";
 
 const maxDelayMs = 90000;
