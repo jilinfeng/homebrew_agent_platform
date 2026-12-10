@@ -244,3 +244,14 @@ button svg { flex: 0 0 auto; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.workspace-picker {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  font: inherit;
+}

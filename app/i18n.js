@@ -56,6 +56,7 @@ export const translations = {
       { title: "写一条消息", detail: "找到自然的表达", prompt: "帮我写一条语气自然的消息。场景和想表达的内容是：\n" },
     ],
     errors: {
+      forbidden: "当前工作区角色无权执行此操作。",
       badOrigin: "请从工作台发送消息。",
       invalidFormat: "消息格式无效。",
       invalidMessage: "请填写 1–12000 字的消息。",
@@ -130,6 +131,7 @@ export const translations = {
       { title: "Draft a message", detail: "Find the right words", prompt: "Help me write a natural-sounding message. Here is the situation and what I want to say:\n" },
     ],
     errors: {
+      forbidden: "Your workspace role cannot perform this action.",
       badOrigin: "Send messages from the workspace.",
       invalidFormat: "The message format is invalid.",
       invalidMessage: "Enter a message between 1 and 12,000 characters.",

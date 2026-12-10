@@ -85,7 +85,7 @@ function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave }) 
   );
 }
 
-export default function AutomationPanel({ api, locale, models, highlight, onPreviewArtifact, capabilities }) {
+export default function AutomationPanel({ api, locale, models, highlight, onPreviewArtifact, capabilities, canManage }) {
   const copy = automationCopy[locale];
   const skillCopy = capabilityCopy[locale];
   const [data, setData] = useState(null);
@@ -171,11 +171,11 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
       <section className="automation-content" aria-labelledby="automation-title">
         <div className="automation-heading">
           <h1 id="automation-title">{copy.title}</h1>
-          <button type="button" className="automation-primary" onClick={() => setOpenForm((open) => !open)}>
+          {canManage && <button type="button" className="automation-primary" onClick={() => setOpenForm((open) => !open)}>
             {openForm ? copy.close : <><Plus size={16} />{copy.newTask}</>}
-          </button>
+          </button>}
         </div>
-        {openForm && <TaskForm copy={copy} skillCopy={skillCopy} models={models} busy={busy} onSave={newTask} capabilities={capabilities} api={api} />}
+        {canManage && openForm && <TaskForm copy={copy} skillCopy={skillCopy} models={models} busy={busy} onSave={newTask} capabilities={capabilities} api={api} />}
         {error && <p role="status" className="chat-notice">{skillCopy.errors[error] || copy.errors[error] || copy.errors.unavailable}</p>}
         <div className="automation-tabs">
           <button type="button" className="automation-button" aria-pressed={section === "tasks"} onClick={() => setSection("tasks")}>{copy.taskList}</button>
@@ -193,7 +193,7 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
                     {task.fire_at && ` · ${timeLabel(task.fire_at, locale, task.timezone)} · ${task.timezone}`}
                   </p>
                 </div>
-                <div className="automation-controls">
+                {canManage && <div className="automation-controls">
                   {task.kind !== "manual" && task.status !== "finished" && (
                     <button type="button" className="automation-button" disabled={busy}
                       onClick={() => update(`${endpoint}/tasks/${task.id}/${task.status === "paused" ? "resume" : "pause"}`, {})}>
@@ -204,7 +204,7 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
                     onClick={() => runTask(task.id)}>
                     {copy.run}
                   </button>
-                </div>
+                </div>}
               </div>
             </li>
           ))}</ul> : <p className="automation-empty">{copy.none}</p>
@@ -219,7 +219,7 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
                   {(run.error || run.status === "skipped") && <p className="automation-error">{skillCopy.errors[run.error] || copy.errors[run.error || "skipped"] || copy.errors.unavailable}</p>}
                 </div>
                 <div className="automation-controls">
-                  {["queued", "running"].includes(run.status) && (
+                  {canManage && ["queued", "running"].includes(run.status) && (
                     <button type="button" className="automation-button" disabled={busy || cancelling === run.id}
                       onClick={() => update(`${endpoint}/runs/${run.id}/cancel`, {}, () => setCancelling(run.id))}>
                       {cancelling === run.id ? copy.cancelRequested : copy.cancel}

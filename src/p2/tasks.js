@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { database, transaction } from "../p1/database.js";
+import { database, databaseScope, transaction, withDatabaseScope } from "../p1/database.js";
 import { models, RequestError, uuid } from "../p1/chats.js";
 import { automationQueue, queueConnection, runQueue, triggerQueue } from "./queue.js";
 import { checkedSkillVersion } from "../p3/skills.js";
@@ -103,12 +103,12 @@ export async function createTask(workspaceId, input) {
 
 async function insertRun(queue, client, row) {
   const { rows: [run] } = await client.query(`
-    INSERT INTO p2_runs(id, workspace_id, task_id, chat_id, title, topic, model, source, scheduled_for, status, finished_at, skill_version_id, script_id, script_input)
+    INSERT INTO p2_runs(id, workspace_id, task_id, chat_id, title, topic, model, source, scheduled_for, status, finished_at, skill_version_id, script_id, script_input, actor_id)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-      CASE WHEN $10 = 'skipped' THEN clock_timestamp() END, $11, $12, $13)
+      CASE WHEN $10 = 'skipped' THEN clock_timestamp() END, $11, $12, $13, $14)
     ON CONFLICT (id) DO NOTHING RETURNING id
   `, [row.id, row.workspaceId, row.taskId ?? null, row.chatId ?? null, row.title, row.topic,
-    row.model, row.source, row.scheduledFor ?? null, row.status ?? "queued", row.skillVersionId ?? null, row.scriptId ?? null, row.scriptInput ?? null]);
+    row.model, row.source, row.scheduledFor ?? null, row.status ?? "queued", row.skillVersionId ?? null, row.scriptId ?? null, row.scriptInput ?? null, row.actorId ?? null]);
   if (!run) {
     const { rows: [prior] } = await client.query(
       "SELECT workspace_id, task_id, chat_id, source FROM p2_runs WHERE id = $1", [row.id],
@@ -136,7 +136,7 @@ export async function runTaskNow(workspaceId, taskId, requestId) {
   const queue = await automationQueue();
   return transaction(database(), async (client) => {
     const task = await lockedTask(client, workspaceId, taskId);
-    return insertRun(queue, client, taskRun(task, { id: checkedId(requestId), source: "manual" }));
+    return insertRun(queue, client, taskRun(task, { id: checkedId(requestId), source: "manual", actorId: databaseScope()?.userId }));
   });
 }
 
@@ -158,7 +158,7 @@ export async function runBriefingFromChat(workspaceId, input) {
     if (prior) return { id };
     const skillVersionId = await checkedSkillVersion(client, workspaceId, input.skillVersionId);
     return insertRun(queue, client, {
-      id, workspaceId, chatId, skillVersionId, title: Array.from(topic).slice(0, 60).join("") || "每日简报", model, topic, source: "chat",
+      id, workspaceId, chatId, skillVersionId, actorId: databaseScope()?.userId, title: Array.from(topic).slice(0, 60).join("") || "每日简报", model, topic, source: "chat",
     });
   });
 }
@@ -184,10 +184,21 @@ export async function setTaskPaused(workspaceId, taskId, paused) {
   });
 }
 
+async function forScheduledTasks(kind, cutoff, target, operation) {
+  const { rows } = await database().query("SELECT * FROM workbench_scope.task_candidates($1, $2, $3)", [kind, cutoff, target]);
+  for (const { id, workspace_id: workspaceId } of rows) {
+    await withDatabaseScope({ workspaceId }, () => transaction(database(), async (client) => {
+      const { rows: [task] } = await client.query(`
+        SELECT * FROM p2_tasks WHERE id = $1 AND workspace_id = $2 AND kind = $3 AND status = 'active'
+        FOR UPDATE`, [id, workspaceId, kind]);
+      if (task) await operation(client, task);
+    }));
+  }
+}
+
 export async function dispatchScheduledTask(queue, job) {
-  await transaction(database(), async (client) => {
-    const { rows: [task] } = await client.query("SELECT * FROM p2_tasks WHERE id = $1 FOR UPDATE", [job.data.taskId]);
-    if (task?.kind !== "once" || task.status !== "active" || task.revision !== job.data.revision) return;
+  await forScheduledTasks("once", null, job.data.taskId, async (client, task) => {
+    if (task.revision !== job.data.revision) return;
     const scheduledFor = task.fire_at;
     const skipped = Date.now() - scheduledFor.getTime() > maxDelayMs;
     await insertRun(queue, client, taskRun(task, {
@@ -198,31 +209,20 @@ export async function dispatchScheduledTask(queue, job) {
 }
 
 export async function dispatchCronTasks(queue, observedAt, now) {
-  await transaction(database(), async (client) => {
-    const { rows } = await client.query(`
-      SELECT * FROM p2_tasks WHERE kind = 'cron' AND status = 'active' AND cron_after < $1
-      ORDER BY id FOR UPDATE
-    `, [now]);
-    for (const task of rows) {
-      const scheduledFor = cronOccurrence(queue, task, observedAt, now);
-      if (!scheduledFor) continue;
-      await insertRun(queue, client, taskRun(task, { id: randomUUID(), source: "cron", scheduledFor }));
-      await client.query("UPDATE p2_tasks SET cron_after = $2 WHERE id = $1", [task.id, scheduledFor]);
-    }
+  await forScheduledTasks("cron", now, null, async (client, task) => {
+    const scheduledFor = cronOccurrence(queue, task, observedAt, now);
+    if (!scheduledFor) return;
+    await insertRun(queue, client, taskRun(task, { id: randomUUID(), source: "cron", scheduledFor }));
+    await client.query("UPDATE p2_tasks SET cron_after = $2 WHERE id = $1", [task.id, scheduledFor]);
   });
 }
 
 export async function skipOverdueOneTimeTasks(queue) {
-  await transaction(database(), async (client) => {
-    const cutoff = new Date(Date.now() - maxDelayMs);
-    const { rows } = await client.query(`
-      SELECT * FROM p2_tasks WHERE kind = 'once' AND status = 'active' AND fire_at < $1
-      ORDER BY fire_at LIMIT 50 FOR UPDATE SKIP LOCKED
-    `, [cutoff]);
-    for (const task of rows) {
-      await insertRun(queue, client, taskRun(task, { id: randomUUID(), source: "once", scheduledFor: task.fire_at, status: "skipped" }));
-      await client.query("UPDATE p2_tasks SET status = 'finished' WHERE id = $1", [task.id]);
-    }
+  const cutoff = new Date(Date.now() - maxDelayMs);
+  await forScheduledTasks("once", cutoff, null, async (client, task) => {
+    if (task.fire_at >= cutoff) return;
+    await insertRun(queue, client, taskRun(task, { id: randomUUID(), source: "once", scheduledFor: task.fire_at, status: "skipped" }));
+    await client.query("UPDATE p2_tasks SET status = 'finished' WHERE id = $1", [task.id]);
   });
 }
 

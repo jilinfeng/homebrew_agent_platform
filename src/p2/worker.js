@@ -1,4 +1,4 @@
-import { database, transaction } from "../p1/database.js";
+import { database, scopedLockedConnection, transaction, withDatabaseScope } from "../p1/database.js";
 import { RequestError, uuid } from "../p1/chats.js";
 import { automationBoss, runQueue, triggerQueue } from "./queue.js";
 import { dispatchCronTasks, dispatchScheduledTask, skipOverdueOneTimeTasks } from "./tasks.js";
@@ -56,8 +56,10 @@ async function generate(client, run, signal) {
   let polling;
   const timer = setInterval(() => {
     if (polling) return;
-    polling = client.query("SELECT cancel_requested FROM p2_runs WHERE id = $1", [run.id])
-      .then(({ rows: [state] }) => { if (state?.cancel_requested) controller.abort("stopped"); })
+    polling = client.query(`
+      SELECT cancel_requested OR NOT workbench_scope.run_allowed(actor_id, true) AS stop
+      FROM p2_runs WHERE id = $1`, [run.id])
+      .then(({ rows: [state] }) => { if (state?.stop) controller.abort("stopped"); })
       .catch(forward)
       .finally(() => { polling = undefined; });
   }, 500);
@@ -98,49 +100,61 @@ async function generate(client, run, signal) {
   const { sources, exitCode = null } = report;
   const { rows: [ready] } = await client.query(`
     UPDATE p2_runs SET status = 'publishing', artifact_delivery = $2, sources = $3, script_exit_code = $4
-    WHERE id = $1 AND status = 'running' AND NOT cancel_requested RETURNING *
+    WHERE id = $1 AND status = 'running' AND NOT cancel_requested
+      AND workbench_scope.run_allowed(actor_id, true) RETURNING *
   `, [run.id, JSON.stringify(files), JSON.stringify(sources), exitCode]);
   if (!ready) await finish(client, run.id, "cancelled", "stopped");
   return ready;
 }
 
 async function processRun(id, signal, recoverOnly = false) {
-  const acquired = await withRunLock(id, async (client, disconnected) => {
-    const live = AbortSignal.any([signal, disconnected]);
-    let { rows: [run] } = await client.query("SELECT * FROM p2_runs WHERE id = $1", [id]);
-    if (!run || !active.includes(run.status)) return;
-    if (run.status !== "publishing") {
-      if (run.cancel_requested) return finish(client, id, "cancelled", "stopped");
-      if (recoverOnly) return finish(client, id, "failed", "deliveryFailed");
-      const { rows: [claimed] } = await client.query(`
-        UPDATE p2_runs SET status = 'running', started_at = coalesce(started_at, clock_timestamp())
-        WHERE id = $1 AND status IN ('queued', 'running') AND NOT cancel_requested RETURNING *
-      `, [id]);
-      if (!claimed) return finish(client, id, "cancelled", "stopped");
-      run = await generate(client, claimed, live);
-      if (!run) return;
-    }
-    live.throwIfAborted();
-
-    try {
-      await transaction(client, async (connection) => {
-        await commitArtifacts(connection, run, preparedAutomationArtifacts(run));
-        await finish(connection, id, "completed");
-      });
-    } catch (error) {
-      if (!recoverOnly) throw error;
-      return finish(client, id, "failed", "publishFailed");
-    }
-  });
+  const { rows: [{ workspaceId }] } = await database().query(
+    'SELECT workbench_scope.automation_run($1) AS "workspaceId"', [id],
+  );
+  if (!workspaceId) return;
+  const acquired = await withRunLock(id, (lock, disconnected) =>
+    withDatabaseScope({ workspaceId }, () =>
+      processScopedRun(scopedLockedConnection(lock), id, AbortSignal.any([signal, disconnected]), recoverOnly)),
+  );
   if (!acquired && !recoverOnly) throw new Error("Briefing already has an active worker");
+}
+
+async function processScopedRun(client, id, signal, recoverOnly) {
+  let { rows: [run] } = await client.query(`
+    SELECT *, workbench_scope.run_allowed(actor_id, true) AS allowed FROM p2_runs WHERE id = $1`, [id]);
+  if (!run || !active.includes(run.status)) return;
+  if (run.cancel_requested || !run.allowed) return finish(client, id, "cancelled", "stopped");
+  if (run.status !== "publishing") {
+    if (recoverOnly) return finish(client, id, "failed", "deliveryFailed");
+    const { rows: [claimed] } = await client.query(`
+      UPDATE p2_runs SET status = 'running', started_at = coalesce(started_at, clock_timestamp())
+      WHERE id = $1 AND status IN ('queued', 'running') AND NOT cancel_requested
+        AND workbench_scope.run_allowed(actor_id, true) RETURNING *
+    `, [id]);
+    if (!claimed) return finish(client, id, "cancelled", "stopped");
+    run = await generate(client, claimed, signal);
+    if (!run) return;
+  }
+  signal.throwIfAborted();
+
+  try {
+    await transaction(client, async (connection) => {
+      const { rows: [state] } = await connection.query(`
+        SELECT cancel_requested OR NOT workbench_scope.run_allowed(actor_id, true) AS stop
+        FROM p2_runs WHERE id = $1 FOR UPDATE`, [id]);
+      if (state.stop) return finish(connection, id, "cancelled", "stopped");
+      await commitArtifacts(connection, run, preparedAutomationArtifacts(run));
+      await finish(connection, id, "completed");
+    });
+  } catch (error) {
+    if (!recoverOnly) throw error;
+    return finish(client, id, "failed", "publishFailed");
+  }
 }
 
 async function reconcile(boss, signal) {
   await skipOverdueOneTimeTasks(boss);
-  const { rows } = await database().query(`
-    SELECT id FROM p2_runs WHERE status IN ('queued', 'running', 'publishing')
-      AND created_at < clock_timestamp() - interval '60 seconds' ORDER BY created_at LIMIT 50
-  `);
+  const { rows } = await database().query("SELECT id FROM workbench_scope.recovery_candidates()");
   for (const { id } of rows) {
     if (signal.aborted) return;
     const [job] = await boss.findJobs(runQueue, { id, limit: 1 });

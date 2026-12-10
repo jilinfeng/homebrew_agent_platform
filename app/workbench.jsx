@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -13,6 +13,7 @@ import Capabilities, { SkillOptions } from "./capabilities.jsx";
 import { capabilityCopy } from "./capability-copy.js";
 import { automationCopy } from "./automation-copy.js";
 import { clientUUID } from "./client-uuid.js";
+import MembersDialog, { memberCopy } from "./members.jsx";
 import { ArtifactCards, ArtifactDialog } from "./artifacts.jsx";
 
 const localeKey = "agent-workbench:locale";
@@ -34,7 +35,7 @@ function recentTime(value, locale, copy) {
   return new Intl.DateTimeFormat(locale, { month: "numeric", day: "numeric" }).format(date);
 }
 
-function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, onAutomation, automation, onCapabilities, capabilities, importPreview, importing, locale, copy }) {
+function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, onAutomation, automation, onCapabilities, capabilities, importPreview, importing, locale, copy, workspaces, workspace, onWorkspace, onMembers }) {
   return (
     <>
       {open && <button className="nav-backdrop" aria-label={copy.closeNavigation} onClick={onClose} />}
@@ -51,7 +52,15 @@ function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, on
         </button>
 
         <nav className="feature-links" aria-label={copy.features}>
-          <span className="section-label">{copy.workspace}</span>
+          <label className="section-label" htmlFor="workspace-picker">{copy.workspace}</label>
+          <select id="workspace-picker" className="workspace-picker" value={workspace?.id ?? ""}
+            disabled={importing || !workspace} onChange={(event) => onWorkspace(event.target.value)}>
+            {!workspace && <option value="">{memberCopy[locale].noWorkspace}</option>}
+            {workspaces.map((item) => <option key={item.id} value={item.id}>
+              {item.personal ? memberCopy[locale].personal : item.name} · {memberCopy[locale][item.role]}
+            </option>)}
+          </select>
+          {onMembers && <button type="button" className="feature-link" onClick={onMembers}>{memberCopy[locale].title}</button>}
           <button type="button" className="feature-link automation-entry" aria-current={automation ? "page" : undefined} onClick={onAutomation}>
             <CalendarDays size={17} strokeWidth={1.7} /><span>{copy.links[0]}</span>
           </button>
@@ -86,7 +95,7 @@ function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, on
   );
 }
 
-function SearchDialog({ onClose, onSelect, locale, copy }) {
+function SearchDialog({ onClose, onSelect, locale, copy, api }) {
   const dialog = useRef(null);
   const [query, setQuery] = useState("");
   useEffect(() => {
@@ -105,7 +114,7 @@ function SearchDialog({ onClose, onSelect, locale, copy }) {
         .catch(() => { if (!controller.signal.aborted) setProblem(true); });
     }, 160);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [normalized]);
+  }, [api, normalized]);
   return (
     <dialog ref={dialog} className="search-dialog" aria-label={copy.search} onCancel={onClose} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="dialog-inner">
@@ -127,7 +136,7 @@ function SearchDialog({ onClose, onSelect, locale, copy }) {
   );
 }
 
-function Composer({ draft, inputRef, generating, busy, model, models, onModel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy }) {
+function Composer({ draft, inputRef, generating, canStop, busy, model, models, onModel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy }) {
   return (
     <form className="composer" onSubmit={onSend}>
       <textarea
@@ -156,7 +165,7 @@ function Composer({ draft, inputRef, generating, busy, model, models, onModel, o
         </div>
         <div className="composer-actions">
           <span className="keyboard-hint">{copy.submitHint}</span>
-          {generating ? <button className="send-button stop-button" type="button" aria-label={copy.stop} title={copy.stop} onClick={onStop}><Square size={15} fill="currentColor" /></button>
+          {generating ? <button className="send-button stop-button" type="button" disabled={!canStop} aria-label={copy.stop} title={copy.stop} onClick={onStop}><Square size={15} fill="currentColor" /></button>
             : <button className="send-button" type="submit" aria-label={copy.send} title={copy.send} disabled={busy || !draft.trim()}><ArrowUp size={19} strokeWidth={2} /></button>}
         </div>
       </div>
@@ -164,11 +173,11 @@ function Composer({ draft, inputRef, generating, busy, model, models, onModel, o
   );
 }
 
-async function api(url, { data, ...options } = {}) {
+async function requestApi(url, { data, ...options } = {}) {
   const response = await fetch(url, data === undefined ? options : {
     ...options,
     method: options.method ?? "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { ...options.headers, "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
   const body = await response.json().catch(() => null);
@@ -180,7 +189,7 @@ function statusLabel(copy, error) {
   return Object.hasOwn(copy.errors, error) ? copy.errors[error] : copy.errors.sendFailed;
 }
 
-function FilesDialog({ copy, onClose }) {
+function FilesDialog({ copy, onClose, api, workspaceId }) {
   const dialog = useRef(null);
   const [files, setFiles] = useState([]);
   const [notice, setNotice] = useState(null);
@@ -229,7 +238,7 @@ function FilesDialog({ copy, onClose }) {
           </label>
           <p className="dialog-empty">{copy.fileLimit}</p>
           {files.length ? <ul className="file-list">{files.map((name) => (
-            <li key={name}><a href={`/api/workbench/files?name=${encodeURIComponent(name)}`} download>{name}</a></li>
+            <li key={name}><a href={`/api/workbench/files?name=${encodeURIComponent(name)}&workspace=${workspaceId}`} download>{name}</a></li>
           ))}</ul> : <p className="dialog-empty">{copy.noFiles}</p>}
           {notice && <p role="status" className="chat-notice">{statusLabel(copy, notice)}</p>}
         </div>
@@ -253,7 +262,7 @@ function SignIn({ copy, onToggle, onSignIn }) {
     setBusy(true);
     setNotice("");
     try {
-      await api("/api/auth/sign-in/email", { data });
+      await requestApi("/api/auth/sign-in/email", { data });
       await onSignIn();
     } catch {
       setNotice(copy.signInError);
@@ -304,6 +313,15 @@ export default function Workbench({ configuredModels = [] }) {
   const defaultModel = configured.at(0)?.[0] ?? "qwen";
   const [locale, setLocale] = useState(defaultLocale);
   const [account, setAccount] = useState(undefined);
+  const [workspaces, setWorkspaces] = useState([]);
+  const [workspaceId, setWorkspaceId] = useState(null);
+  const [membersOpen, setMembersOpen] = useState(false);
+  const workspace = workspaces.find(({ id }) => id === workspaceId);
+  const canManage = workspace?.role === "owner" || workspace?.role === "admin";
+  const api = useCallback((url, options) => {
+    if (!workspaceId) return Promise.reject(new Error("notFound"));
+    return requestApi(url, { ...options, headers: { ...options?.headers, "x-workbench-workspace": workspaceId } });
+  }, [workspaceId]);
   const [chats, setChats] = useState([]);
   const [current, setCurrent] = useState(null);
   const [activeId, setActiveId] = useState(null);
@@ -330,13 +348,30 @@ export default function Workbench({ configuredModels = [] }) {
   const activeRun = current?.runs.find(({ status }) => activeStatuses.includes(status));
 
   async function loadAccount() {
-    const session = await api("/api/auth/get-session");
-    setAccount(session?.user ?? null);
+    const session = await requestApi("/api/auth/get-session");
     if (session?.user) {
+      const available = await requestApi("/api/workspaces");
       const params = new URL(location.href).searchParams;
-      setActiveId(params.get("chat"));
+      const requested = params.get("workspace");
+      const chatId = params.get("chat");
+      let chosen = available.find(({ id }) => id === requested);
+      if (!requested && chatId) {
+        try {
+          const chat = await requestApi(`/api/workbench/chats/${encodeURIComponent(chatId)}`);
+          chosen = available.find(({ id }) => id === chat.workspaceId);
+        } catch {}
+      }
+      setWorkspaces(available);
+      setWorkspaceId(chosen?.id ?? available[0]?.id ?? null);
+      setActiveId(requested && !chosen ? null : chatId);
       setArtifactId(params.get("artifact"));
     }
+    setAccount(session?.user ?? null);
+  }
+
+  async function refreshWorkspaces() {
+    const available = await requestApi("/api/workspaces");
+    setWorkspaces(available);
   }
 
   useEffect(() => {
@@ -357,7 +392,7 @@ export default function Workbench({ configuredModels = [] }) {
   }
 
   useEffect(() => {
-    if (!account) {
+    if (!account || !workspace) {
       setCapabilities(null);
       setCapabilitiesOpen(false);
       setSkillVersionId("");
@@ -368,7 +403,7 @@ export default function Workbench({ configuredModels = [] }) {
       if (!controller.signal.aborted && capabilitiesOpen) setNotice("capabilityError");
     });
     return () => controller.abort();
-  }, [account, automationOpen, capabilitiesOpen]);
+  }, [account, workspaceId, automationOpen, capabilitiesOpen]);
 
   function toggleLanguage() {
     const chosen = locale === defaultLocale ? "en" : defaultLocale;
@@ -402,21 +437,22 @@ export default function Workbench({ configuredModels = [] }) {
   }, [account]);
 
   useEffect(() => {
-    if (!account) return;
+    if (!account || !workspace) return;
     const controller = new AbortController();
-    api("/api/workbench/chats", { signal: controller.signal }).then(setChats).catch((error) => {
+    api("/api/workbench/chats", { signal: controller.signal }).then((items) => { if (!controller.signal.aborted) setChats(items); }).catch((error) => {
       if (controller.signal.aborted) return;
       if (error.message === "signedOut") setAccount(null);
       else setNotice(error.message);
     });
     return () => controller.abort();
-  }, [account, revision]);
+  }, [account, workspaceId, revision]);
 
   useEffect(() => {
-    if (!account || !activeId) return;
+    if (!account || !workspace || !activeId) return;
     const controller = new AbortController();
     api(`/api/workbench/chats/${encodeURIComponent(activeId)}`, { signal: controller.signal })
       .then((chat) => {
+        if (controller.signal.aborted) return;
         setCurrent((visible) => {
           if (visible?.id !== chat.id) return chat;
           const known = new Map(visible.runs.map((run) => [run.id, run]));
@@ -432,7 +468,7 @@ export default function Workbench({ configuredModels = [] }) {
         else if (error.message === "notFound") { storeSelectedChat(null); setActiveId(null); }
       });
     return () => controller.abort();
-  }, [account, activeId]);
+  }, [account, workspaceId, activeId]);
 
   useEffect(() => {
     if (!activeRun) return;
@@ -442,7 +478,7 @@ export default function Workbench({ configuredModels = [] }) {
     let reconnect;
     let closed = false;
     const connect = () => {
-      connection = new EventSource(`/api/workbench/runs/${id}/events?after=${cursor}`);
+      connection = new EventSource(`/api/workbench/runs/${id}/events?after=${cursor}&workspace=${workspaceId}`);
       connection.onmessage = (message) => {
         const seq = Number(message.lastEventId);
         if (seq <= cursor) return;
@@ -469,9 +505,24 @@ export default function Workbench({ configuredModels = [] }) {
     };
     connect();
     return () => { closed = true; clearTimeout(reconnect); connection?.close(); };
-  }, [activeRun?.id]);
+  }, [activeRun?.id, workspaceId]);
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [current]);
+
+  function selectWorkspace(id) {
+    if (id === workspaceId || !workspaces.some((item) => item.id === id)) return;
+    selectChat(null);
+    setChats([]);
+    setDraft("");
+    setCapabilities(null);
+    setFilesOpen(false);
+    setMembersOpen(false);
+    closeArtifact();
+    setWorkspaceId(id);
+    const url = new URL(location.href);
+    url.searchParams.set("workspace", id);
+    history.replaceState(null, "", url);
+  }
 
   function selectChat(id) {
     selection.current += 1;
@@ -495,7 +546,7 @@ export default function Workbench({ configuredModels = [] }) {
   async function send(event) {
     event.preventDefault();
     const prompt = draft.trim();
-    if (!account || !prompt || sending || activeRun) return;
+    if (!account || !workspace || !prompt || sending || activeRun) return;
     setSending(true);
     setNotice(null);
     const selectionAtSend = selection.current;
@@ -511,7 +562,7 @@ export default function Workbench({ configuredModels = [] }) {
       }
       setRevision((value) => value + 1);
     } catch (error) {
-      setNotice(error.message);
+      if (selection.current === selectionAtSend) setNotice(error.message);
       if (error.message === "signedOut") setAccount(null);
     } finally {
       setSending(false);
@@ -562,15 +613,19 @@ export default function Workbench({ configuredModels = [] }) {
   }
 
   async function stop() {
-    if (!activeRun) return;
+    if (!activeRun?.canCancel) return;
     await api(`/api/workbench/runs/${activeRun.id}/cancel`, { data: {} }).catch((error) => setNotice(error.message));
   }
 
   async function signOut() {
     try {
-      await api("/api/auth/sign-out", { data: {} });
+      await requestApi("/api/auth/sign-out", { data: {} });
       selectChat(null);
       setAccount(null);
+      setWorkspaceId(null);
+      setWorkspaces([]);
+      setMembersOpen(false);
+      closeArtifact();
       setChats([]);
       setDraft("");
     } catch (error) {
@@ -581,8 +636,8 @@ export default function Workbench({ configuredModels = [] }) {
   if (account === undefined) return <main className="sign-in" aria-busy="true">{brandName}</main>;
   if (!account) return <SignIn copy={copy} onToggle={toggleLanguage} onSignIn={loadAccount} />;
 
-  const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)}
-    busy={sending || Boolean(activeRun) || Boolean(activeId && !current)} model={model} models={models} onModel={setModel}
+  const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)} canStop={activeRun?.canCancel}
+    busy={!workspace || sending || Boolean(activeRun) || Boolean(activeId && !current)} model={model} models={models} onModel={setModel}
     onDraft={setDraft} onSend={send} onStop={stop} copy={copy} skills={capabilities?.skills ?? []}
     skillVersionId={skillVersionId} onSkill={setSkillVersionId} skillCopy={skillCopy} />;
 
@@ -590,18 +645,21 @@ export default function Workbench({ configuredModels = [] }) {
     <div className="workbench">
       <Sidebar chats={chats} activeId={automationOpen || capabilitiesOpen ? null : activeId} automation={automationOpen} capabilities={capabilitiesOpen} open={navOpen} onClose={() => setNavOpen(false)}
         onNew={startNew} onSearch={() => setSearchOpen(true)} onSelect={selectChat} onAutomation={() => showAutomation()} onCapabilities={showCapabilities} locale={locale} copy={copy}
-        importPreview={hasPreview ? importPreview : null} importing={importing} />
+        importPreview={hasPreview && workspace?.personal && workspace.role === "owner" ? importPreview : null} importing={importing}
+        workspace={workspace} workspaces={workspaces} onWorkspace={selectWorkspace}
+        onMembers={canManage ? () => { setMembersOpen(true); setNavOpen(false); } : null} />
       <main className="main-panel">
         <header className="topbar">
           <button type="button" className="icon-button open-nav" aria-label={copy.openNavigation} aria-expanded={navOpen} onClick={() => setNavOpen(true)}><Menu size={21} /></button>
           <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{automationOpen ? automationCopy[locale].title : capabilitiesOpen ? skillCopy.title : current?.title ?? copy.newTaskTitle}</strong></div>
-          <button type="button" className="icon-button" aria-label={copy.files} title={copy.files} onClick={() => setFilesOpen(true)}><FolderOpen size={18} /></button>
+          <button type="button" className="icon-button" aria-label={copy.files} title={copy.files} disabled={!workspace} onClick={() => setFilesOpen(true)}><FolderOpen size={18} /></button>
           <LanguageToggle copy={copy} onToggle={toggleLanguage} />
           <button type="button" className="icon-button" aria-label={copy.signOut} title={copy.signOut} onClick={signOut}><LogOut size={18} /></button>
         </header>
         {notice && <p role="status" className="storage-notice">{notice === "capabilityError" ? skillCopy.capabilityError : skillCopy.errors[notice] || statusLabel(copy, notice)}</p>}
-        {capabilitiesOpen ? <Capabilities api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
-          <AutomationPanel api={api} locale={locale} models={models}
+        {!workspace ? <p role="status" className="storage-notice">{memberCopy[locale].noWorkspace}</p>
+          : capabilitiesOpen ? <Capabilities canManage={canManage} api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
+          <AutomationPanel canManage={canManage} api={api} locale={locale} models={models}
             onPreviewArtifact={setArtifactId} capabilities={capabilities} />
         ) : current ? (
           <div className="chat-view">
@@ -653,9 +711,11 @@ export default function Workbench({ configuredModels = [] }) {
           </div>
         )}
       </main>
-      {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} onSelect={selectChat} locale={locale} copy={copy} />}
-      {filesOpen && <FilesDialog copy={copy} onClose={() => setFilesOpen(false)} />}
-      {artifactId && <ArtifactDialog key={artifactId} id={artifactId} locale={locale} api={api}
+      {searchOpen && workspace && <SearchDialog api={api} onClose={() => setSearchOpen(false)} onSelect={selectChat} locale={locale} copy={copy} />}
+      {filesOpen && workspace && <FilesDialog workspaceId={workspaceId} api={api} copy={copy} onClose={() => setFilesOpen(false)} />}
+      {membersOpen && canManage && <MembersDialog api={api} role={workspace.role} locale={locale}
+        onChange={refreshWorkspaces} onClose={() => setMembersOpen(false)} />}
+      {artifactId && <ArtifactDialog key={artifactId} id={artifactId} locale={locale} api={requestApi}
         onClose={closeArtifact} markdownComponents={markdownComponents} />}
     </div>
   );

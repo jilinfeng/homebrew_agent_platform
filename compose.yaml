@@ -53,6 +53,8 @@ services:
     command: ["migrate"]
     environment:
       <<: *workbench-auth
+      WORKBENCH_WEB_DB_PASSWORD: ${WORKBENCH_WEB_DB_PASSWORD:-}
+      WORKBENCH_WORKER_DB_PASSWORD: ${WORKBENCH_WORKER_DB_PASSWORD:-}
       P1_ARTIFACT_DIR: /app/.p1-artifacts
     volumes:
       - workspace-data:/app/.p1-data
@@ -67,7 +69,10 @@ services:
     init: true
     restart: unless-stopped
     environment:
-      <<: *workbench-database
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:-local_ai_agent}
+      PGUSER: workbench_worker
+      PGPASSWORD: ${WORKBENCH_WORKER_DB_PASSWORD:-}
       P3_CREDENTIAL_SECRET: ${P3_CREDENTIAL_SECRET:-}
       P1_ARTIFACT_DIR: /app/.p1-artifacts
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
@@ -93,6 +98,8 @@ services:
     init: true
     environment:
       <<: *workbench-auth
+      PGUSER: workbench_web
+      PGPASSWORD: ${WORKBENCH_WEB_DB_PASSWORD:-}
       P1_ARTIFACT_DIR: /app/.p1-artifacts
       P1_ARTIFACT_ACCEL: ${P1_ARTIFACT_ACCEL:-0}
       WORKBENCH_MODEL_IDS: ${WORKBENCH_MODEL_IDS:-}

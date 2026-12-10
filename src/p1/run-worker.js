@@ -6,7 +6,7 @@ import { liveWebTools, readWebSources, webSourcesMarkdown } from "./live-web.js"
 import { dailyBriefingInstructions } from "../p2/briefing.js";
 import { startAutomationWorker } from "../p2/worker.js";
 import { activeStatuses, appendRunEvent, RequestError } from "./chats.js";
-import { database, transaction } from "./database.js";
+import { database, scopedLockedConnection, transaction, withDatabaseScope } from "./database.js";
 import { workspaceTools } from "./files.js";
 import { artifactTool, clearInterruptedArtifacts, commitArtifacts, stageArtifact } from "./artifacts.js";
 import { checkRunTools, runCapabilities } from "../p3/run-capabilities.js";
@@ -19,19 +19,15 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 }
 
 async function claim(client) {
-  const { rows } = await client.query(`
-    SELECT DISTINCT ON (s.id) s.id AS session_id, s.workspace_id, r.created_at
-    FROM p1_runs r JOIN p1_sessions s ON s.id = r.session_id
-    WHERE r.status IN ('queued', 'running')
-    ORDER BY s.id, r.created_at`);
-  rows.sort((a, b) => a.created_at - b.created_at);
+  const { rows } = await client.query("SELECT * FROM workbench_scope.chat_candidates()");
   for (const candidate of rows) {
     const lock = await client.query("SELECT pg_try_advisory_lock(hashtextextended($1, 1571)) AS held", [candidate.session_id]);
     if (!lock.rows[0].held) continue;
-    const query = await client.query(`
-      SELECT r.*, s.workspace_id, s.session_file
+    const query = await transaction(client, (connection) => connection.query(`
+      SELECT r.*, s.session_file, workbench_scope.run_allowed(r.actor_id) AS allowed
       FROM p1_runs r JOIN p1_sessions s ON s.id = r.session_id
-      WHERE r.session_id = $1 AND r.status IN ('queued', 'running')`, [candidate.session_id]);
+      WHERE r.session_id = $1 AND r.status IN ('queued', 'running')`, [candidate.session_id]),
+    { workspaceId: candidate.workspace_id });
     if (query.rowCount) return query.rows[0];
     await unlock(client, candidate.session_id);
   }
@@ -57,9 +53,11 @@ async function publishReply(client, run, delivery) {
   const staged = new Map();
   for (const { id, ...file } of delivery.files) stageArtifact(staged, file, id);
   const completed = await transaction(client, async (connection) => {
-    const { rows: [state] } = await connection.query("SELECT cancel_requested FROM p1_runs WHERE id = $1 FOR UPDATE", [run.id]);
+    const { rows: [state] } = await connection.query(`
+      SELECT cancel_requested OR NOT workbench_scope.run_allowed(actor_id) AS stop
+      FROM p1_runs WHERE id = $1 FOR UPDATE`, [run.id]);
     await connection.query("UPDATE p1_runs SET artifact_delivery = NULL WHERE id = $1", [run.id]);
-    if (state.cancel_requested) {
+    if (state.stop) {
       await terminal(connection, run.id, "cancelled", "stopped");
       return false;
     }
@@ -77,17 +75,21 @@ async function publishReply(client, run, delivery) {
   }
 }
 
-async function runJob(client, run) {
+async function runJob(lock, run) {
+  const client = scopedLockedConnection(lock);
   if (run.artifact_delivery) {
     if (!stopping.signal.aborted) await publishReply(client, run, run.artifact_delivery);
     return;
   }
   if (run.status === "running") await clearInterruptedArtifacts(run);
-  if (run.cancel_requested) return terminal(client, run.id, "cancelled", "stopped");
+  if (run.cancel_requested || !run.allowed) return terminal(client, run.id, "cancelled", "stopped");
   if (run.status === "running" || stopping.signal.aborted) {
     return terminal(client, run.id, "failed", "interrupted");
   }
-  await appendRunEvent(client, run.id, { status: "running" }, { status: "running" });
+  const started = await appendRunEvent(client, run.id, { status: "running" }, {
+    status: "running", requireActiveActor: true,
+  });
+  if (!started) return terminal(client, run.id, "cancelled", "stopped");
 
   const runDir = join(root, "pi", run.workspace_id, run.session_id, run.id);
   const previous = run.session_file ? join(root, run.session_file) : null;
@@ -105,7 +107,7 @@ async function runJob(client, run) {
   const artifacts = new Map();
   const fetched = new Map();
   const onDisconnect = () => abort.abort("interrupted");
-  client.on("error", onDisconnect);
+  lock.on("error", onDisconnect);
   const stopSession = () => { void session?.abort().catch(() => {}); };
   signal.addEventListener("abort", stopSession, { once: true });
   const timer = setTimeout(() => abort.abort("timeout"), 180000);
@@ -114,7 +116,7 @@ async function runJob(client, run) {
     if (!pending || writeError) return;
     const delta = pending;
     pending = "";
-    return appendRunEvent(client, run.id, { delta });
+    return appendRunEvent(client, run.id, { delta }, { requireActiveActor: true });
   }
 
   // Batch token deltas and check cancellation independent of model activity.
@@ -122,10 +124,12 @@ async function runJob(client, run) {
     if (flushing || signal.aborted) return;
     flushing = true;
     io = (async () => {
-      await flush();
-      const { rows: [state] } = await client.query("SELECT cancel_requested, status FROM p1_runs WHERE id = $1", [run.id]);
+      const { rows: [state] } = await client.query(`
+        SELECT cancel_requested OR NOT workbench_scope.run_allowed(actor_id) AS stop, status
+        FROM p1_runs WHERE id = $1`, [run.id]);
       if (!state || !activeStatuses.includes(state.status)) abort.abort("interrupted");
-      else if (state.cancel_requested) abort.abort("stopped");
+      else if (state.stop) abort.abort("stopped");
+      else await flush();
     })().catch((error) => {
       writeError = error;
       abort.abort("interrupted");
@@ -182,12 +186,12 @@ async function runJob(client, run) {
     unsubscribe?.();
     session?.dispose();
     signal.removeEventListener("abort", stopSession);
-    client.removeListener("error", onDisconnect);
+    lock.removeListener("error", onDisconnect);
   }
 
   await io;
   if (writeError) throw writeError;
-  await flush();
+  if (!signal.aborted) await flush();
   failure = signal.aborted ? signal.reason : failure;
   if (!failure && !manager?.getSessionFile()) failure = "incomplete";
   if (failure) {
@@ -225,7 +229,7 @@ try {
       client = await pool.connect();
       client.on("error", onError);
       run = await claim(client);
-      if (run) await runJob(client, run);
+      if (run) await withDatabaseScope({ workspaceId: run.workspace_id }, () => runJob(client, run));
     } catch (error) {
       console.error("Worker cycle failed", error.code || error.name);
       fatal ??= error;

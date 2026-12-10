@@ -30,7 +30,7 @@ unset account_password
 | Qwen | `QWEN_BASE_URL`、`QWEN_MODEL` 和可选的 `QWEN_API_KEY`。Docker Desktop 默认通过 `host.docker.internal:8000` 访问本机 Qwen。 |
 | Search 与 Fetch | 使用 Worker 的 DeepSeek 凭据，可由已配置的聊天模型调用。 |
 
-模型凭据通过 Worker 服务环境注入。项目的 `keys/` 目录排除在 Git 和 Docker 构建上下文之外。工作区工具只能访问当前账号的文件目录。右上角文件入口支持上传和下载 TXT、Markdown、CSV、JSON，单文件上限 64 KB。聊天可以列出、读取和写入这些工作区文件。文件名不支持目录。工作台校验文件名、实际目录、符号链接和硬链接，下载再次校验账号归属。
+模型凭据通过 Worker 服务环境注入。项目的 `keys/` 目录排除在 Git 和 Docker 构建上下文之外。工作区工具只能访问当前已授权工作区的文件目录。右上角文件入口支持上传和下载 TXT、Markdown、CSV、JSON，单文件上限 64 KB。聊天可以列出、读取和写入这些工作区文件。文件名不支持目录。工作台校验文件名、实际目录、符号链接和硬链接，下载再次核对调用者在工作区的成员权限。
 
 在普通对话里要求生成静态 HTML、CSV、Markdown、TXT 或 JSON 时，可以在回复下方预览、下载和复制文件链接。每轮最多交付八个文件，每个文件最大 256 KiB。HTML 预览在工作台的隔离框架内打开。下载提供原文件，复制的链接需登录所属工作区。
 
