@@ -4,20 +4,16 @@ import { fileURLToPath } from "node:url";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { createWorker, modelProfile } from "../worker.js";
 import { fetchDeepSeekPage } from "../web-access.js";
-import { liveWebTools } from "../p1/live-web.js";
+import { liveWebTools, readWebSources, sourceURL, webSourcesMarkdown } from "../p1/live-web.js";
 import { checkRunTools } from "../p3/run-capabilities.js";
 
 export class BriefingError extends Error {}
 
-function sourceURL(value) {
-  if (typeof value !== "string" || value.length > 4096) return null;
-  try {
-    const target = new URL(value);
-    if (!["http:", "https:"].includes(target.protocol) || target.username || target.password) return null;
-    return target.href;
-  } catch {
-    return null;
-  }
+export async function dailyBriefingInstructions() {
+  const directory = fileURLToPath(new URL("../../skills/daily-briefing", import.meta.url));
+  const { skills } = loadSkillsFromDir({ dir: directory, source: "builtin" });
+  if (skills.length !== 1 || skills[0].name !== "daily-briefing") throw new BriefingError("skillUnavailable");
+  return (await readFile(skills[0].filePath, "utf8")).replace(/^---[\s\S]+?\n---\r?\n/, "");
 }
 
 export async function draftBriefing(run, controller, capabilities = {
@@ -25,10 +21,7 @@ export async function draftBriefing(run, controller, capabilities = {
 }) {
   const web = await liveWebTools();
   if (!web.extensionTools.length) throw new BriefingError("webUnavailable");
-  const directory = fileURLToPath(new URL("../../skills/daily-briefing", import.meta.url));
-  const { skills } = loadSkillsFromDir({ dir: directory, source: "builtin" });
-  if (skills.length !== 1 || skills[0].name !== "daily-briefing") throw new BriefingError("skillUnavailable");
-  const skill = (await readFile(skills[0].filePath, "utf8")).replace(/^---[\s\S]+?\n---\r?\n/, "");
+  const skill = await dailyBriefingInstructions();
   const runDir = resolve(process.env.P1_DATA_DIR || ".p1-data", "briefing-work", run.workspace_id, run.id);
   const searched = new Set();
   const fetched = new Map();
@@ -79,13 +72,8 @@ export async function draftBriefing(run, controller, capabilities = {
             if (url) searched.add(url);
           }
         }
-      } else if (event.toolName === "fetch_content") {
-        for (const page of event.result.structuredContent?.urls ?? []) {
-          const url = sourceURL(page.url);
-          if (url && page.content?.trim()) {
-            fetched.set(url, { url, title: String(page.title || url).replace(/[\r\n]/g, " ").slice(0, 180) });
-          }
-        }
+      } else {
+        readWebSources(fetched, event);
       }
     });
     await session.prompt(`请生成本次中文每日简报。主题如下：\n${run.topic || "与日常工作和生活相关的近期科技新闻"}`, {
@@ -114,11 +102,7 @@ export async function draftBriefing(run, controller, capabilities = {
     if (stopReason !== "stop" || !answer) throw new BriefingError("incomplete");
     const sources = searched.size ? [...fetched.values()].slice(0, 10) : [];
     if (!sources.length) throw new BriefingError("noSources");
-    const appendix = sources.map(({ title, url }) => {
-      const escaped = title.replace(/[\\[\]<>*_`]/g, "\\$&");
-      return `- [${escaped}](<${url}>)`;
-    }).join("\n");
-    return { sources, markdown: `${answer.slice(0, 38000)}\n\n## 已阅读的来源\n\n${appendix}\n` };
+    return { sources, markdown: answer.slice(0, 38000) + webSourcesMarkdown(fetched) };
   } finally {
     unsubscribe?.();
     controller.signal.removeEventListener("abort", abort);

@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { open, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
-import { dirname, join } from "node:path";
-import { database } from "../p1/database.js";
+import { join } from "node:path";
+import { commitArtifacts, readArtifact, stageArtifact } from "../p1/artifacts.js";
+import { database, transaction } from "../p1/database.js";
 import { RequestError, uuid } from "../p1/chats.js";
 import { fileDirectory } from "../p1/files.js";
 
@@ -13,9 +14,6 @@ export function reportDigest(markdown) {
 async function reportPath(workspaceId, runId) {
   if (!uuid.test(runId)) throw new RequestError("notFound", 404);
   const directory = join(/* turbopackIgnore: true */ await fileDirectory(workspaceId), "reports");
-  await mkdir(directory, { mode: 0o700 }).catch((error) => {
-    if (error.code !== "EEXIST") throw error;
-  });
   if (await realpath(/* turbopackIgnore: true */ directory) !== directory) {
     throw new RequestError("fileForbidden", 400);
   }
@@ -33,47 +31,80 @@ async function readReport(path) {
   }
 }
 
-export async function publishReport(workspaceId, runId, markdown, digest) {
-  if (reportDigest(markdown) !== digest) throw new Error("Briefing payload does not match its digest");
-  const path = await reportPath(workspaceId, runId);
-  const existing = await readReport(path).catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-  if (existing !== undefined) {
-    if (reportDigest(existing) !== digest) throw new Error("Published briefing content does not match its digest");
-    return;
+function checkedReport(markdown, digest) {
+  if (typeof markdown !== "string" || reportDigest(markdown) !== digest) {
+    throw new Error("Briefing payload does not match its digest");
   }
+  return markdown;
+}
 
-  // The database has already committed an immutable payload for this run.
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  try {
-    const file = await open(temporary, "wx", 0o600);
-    try {
-      await file.writeFile(markdown);
-      await file.sync();
-    } finally {
-      await file.close();
+export function briefingArtifact(run, content) {
+  return { name: `briefing-${run.id}.md`, content };
+}
+
+export function stageAutomationArtifacts(run, files) {
+  const staged = new Map();
+  if (!Array.isArray(files) || !files.length || files.length > 8) throw new Error("Invalid automation delivery");
+  for (const { name, content } of files) {
+    const hex = reportDigest(JSON.stringify(["automation", run.workspace_id, run.id, name]));
+    const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+    if (staged.has(name)) throw new Error("Duplicate automation artifact name");
+    stageArtifact(staged, { name, content }, id);
+  }
+  return staged;
+}
+
+function legacyArtifact(run, content) {
+  return run.script_id ? { name: "text-summary.md", content } : briefingArtifact(run, content);
+}
+
+export function preparedAutomationArtifacts(run) {
+  return stageAutomationArtifacts(run, run.artifact_delivery ??
+    [legacyArtifact(run, checkedReport(run.report, run.report_sha256))]);
+}
+
+async function legacyMarkdown(run) {
+  const markdown = await readReport(await reportPath(run.workspace_id, run.id)).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return run.report;
+  });
+  return checkedReport(markdown, run.report_sha256);
+}
+
+export async function migrateLegacyReports(client) {
+  for (;;) {
+    const { rows } = await client.query(`
+      SELECT r.id, r.workspace_id, r.report, r.report_sha256, r.script_id
+      FROM p2_runs r
+      WHERE r.status = 'completed' AND r.report_sha256 IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM artifacts a WHERE a.automation_run_id = r.id
+      )
+      ORDER BY r.id LIMIT 50
+    `);
+    if (!rows.length) return;
+    for (const run of rows) {
+      await transaction(client, async (connection) => {
+        // Serialize with a concurrent deletion of the run or workspace.
+        const found = await connection.query(`
+          SELECT 1 FROM p2_runs WHERE id = $1 AND status = 'completed' FOR UPDATE
+        `, [run.id]);
+        if (!found.rowCount) return;
+        const markdown = await legacyMarkdown(run);
+        const file = legacyArtifact(run, markdown);
+        await commitArtifacts(connection, run, stageAutomationArtifacts(run, [file]));
+      });
     }
-    await rename(temporary, path);
-    const directory = await open(dirname(path), "r");
-    try {
-      await directory.sync();
-    } finally {
-      await directory.close();
-    }
-  } finally {
-    await unlink(temporary).catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-    });
   }
 }
 
 export async function downloadReport(workspaceId, runId) {
   const { rows: [run] } = await database().query(`
-    SELECT report_sha256 FROM p2_runs WHERE id = $1 AND workspace_id = $2 AND status = 'completed'
+    SELECT r.id, r.workspace_id, r.report, r.report_sha256,
+      (SELECT to_jsonb(a) FROM artifacts a WHERE a.automation_run_id = r.id AND a.format = 'md' ORDER BY a.position LIMIT 1) AS artifact
+    FROM p2_runs r WHERE r.id = $1 AND r.workspace_id = $2 AND r.status = 'completed'
   `, [runId, workspaceId]);
   if (!run) throw new RequestError("notFound", 404);
-  const markdown = await readReport(await reportPath(workspaceId, runId));
-  if (reportDigest(markdown) !== run.report_sha256) throw new Error("Briefing checksum mismatch");
-  return markdown;
+  if (run.artifact) return (await readArtifact(run.artifact)).toString("utf8");
+  if (!run.report_sha256) throw new RequestError("notFound", 404);
+  return legacyMarkdown(run);
 }

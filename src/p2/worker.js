@@ -1,4 +1,4 @@
-import { database } from "../p1/database.js";
+import { database, transaction } from "../p1/database.js";
 import { RequestError, uuid } from "../p1/chats.js";
 import { automationBoss, runQueue, triggerQueue } from "./queue.js";
 import { dispatchCronTasks, dispatchScheduledTask, skipOverdueOneTimeTasks } from "./tasks.js";
@@ -6,7 +6,8 @@ import { crossedCronMinute } from "./cron.js";
 import { BriefingError, draftBriefing } from "./briefing.js";
 import { runCapabilities } from "../p3/run-capabilities.js";
 import { draftScript, ScriptError } from "../p3/scripts.js";
-import { publishReport, reportDigest } from "./reports.js";
+import { briefingArtifact, preparedAutomationArtifacts, stageAutomationArtifacts } from "./reports.js";
+import { commitArtifacts } from "../p1/artifacts.js";
 
 const active = ["queued", "running", "publishing"];
 
@@ -41,7 +42,7 @@ async function withRunLock(id, operation) {
 function finish(client, id, status, error = null, scriptExitCode = null) {
   return client.query(`
     UPDATE p2_runs SET status = $2, error = $3, finished_at = clock_timestamp(),
-      script_exit_code = coalesce($4, script_exit_code)
+      script_exit_code = coalesce($4, script_exit_code), artifact_delivery = NULL
     WHERE id = $1 AND status IN ('queued', 'running', 'publishing')
   `, [id, status, error, scriptExitCode]);
 }
@@ -61,6 +62,7 @@ async function generate(client, run, signal) {
       .finally(() => { polling = undefined; });
   }, 500);
   let report;
+  let files;
   let failure;
   let scriptExitCode;
   try {
@@ -71,6 +73,8 @@ async function generate(client, run, signal) {
       controller.signal.throwIfAborted();
       report = await draftBriefing(run, controller, capabilities);
     }
+    files = report.artifacts ?? [briefingArtifact(run, report.markdown)];
+    stageAutomationArtifacts(run, files);
   } catch (error) {
     if (error instanceof ScriptError) scriptExitCode = error.exitCode;
     failure = error instanceof BriefingError || error instanceof ScriptError || error instanceof RequestError ? error.message : "unavailable";
@@ -91,11 +95,11 @@ async function generate(client, run, signal) {
     return null;
   }
 
-  const { markdown, sources, exitCode = null } = report;
+  const { sources, exitCode = null } = report;
   const { rows: [ready] } = await client.query(`
-    UPDATE p2_runs SET status = 'publishing', report = $2, sources = $3, report_sha256 = $4, script_exit_code = $5
+    UPDATE p2_runs SET status = 'publishing', artifact_delivery = $2, sources = $3, script_exit_code = $4
     WHERE id = $1 AND status = 'running' AND NOT cancel_requested RETURNING *
-  `, [run.id, markdown, JSON.stringify(sources), reportDigest(markdown), exitCode]);
+  `, [run.id, JSON.stringify(files), JSON.stringify(sources), exitCode]);
   if (!ready) await finish(client, run.id, "cancelled", "stopped");
   return ready;
 }
@@ -119,12 +123,14 @@ async function processRun(id, signal, recoverOnly = false) {
     live.throwIfAborted();
 
     try {
-      await publishReport(run.workspace_id, id, run.report, run.report_sha256);
+      await transaction(client, async (connection) => {
+        await commitArtifacts(connection, run, preparedAutomationArtifacts(run));
+        await finish(connection, id, "completed");
+      });
     } catch (error) {
       if (!recoverOnly) throw error;
       return finish(client, id, "failed", "publishFailed");
     }
-    await finish(client, id, "completed");
   });
   if (!acquired && !recoverOnly) throw new Error("Briefing already has an active worker");
 }

@@ -8,7 +8,7 @@ Agent工作台在「专家与技能」中提供技能、连接器和记忆三个
 - **附件。** 版本可附带 `references/`、`assets/` 和 `scripts/` 下的受限路径文件。每个版本最多 16 个附件，总计最多 256,000 字节，单文件最多 64,000 字节。页面以下载方式交付给所属工作区。Agent 通过 `read_skill_attachment` 读当前技能版本的 UTF-8 参考资料和资产，导入的脚本附件只供下载。Worker 将选中的技能交给 Pi `DefaultResourceLoader`，附件读取仍通过工作区授权。 [Agent Skills 规范](https://agentskills.io/specification) · [Pi Skill](https://docs.pi.dev/latest/skills)
 - **连接器。** 在「连接器」中启停 Context7 并测试连接。工作区启用后，聊天和简报会在任务明确提及 Context7，或命中软件文档查询规则时连接。可以用「查 Next.js 官方文档」自动触发，也可以在任务中明确写「用 Context7 查询」。工作台通过官方 Streamable HTTP 端点连接，仅将 `resolve-library-id` 和 `query-docs` 注册为 `deferred`，由 Agent 使用 `tool_search` 加载所需工具。可匿名使用。配置可选 API Key 时需在 Web 和 Worker 共用环境中设置至少 32 字符的独立随机 `P3_CREDENTIAL_SECRET`。凭据以工作区为绑定范围加密，保存后页面只显示是否已配置。每次调用前会重新校验连接配置。 [Context7 MCP](https://github.com/upstash/context7/blob/master/docs/resources/all-clients.mdx) · [Pi MCP](https://docs.pi.dev/latest/mcp)
 - **记忆。** 可新增、编辑和删除偏好、事实和决定。每轮 Agent 运行前读取该工作区的记忆，优先使用偏好，事实和决定按标题与任务内容匹配，每轮最多召回 6 条。删除后的新对话和后台运行不会读取该记录。已生成的历史回复仍按会话记录保存。
-- **脚本。** Linux 沙箱就绪后，定时任务可选择「文本统计脚本」和工作区文本文件。手动、一次性和 Cron 调度共用 P2 队列和运行历史。脚本出具行数、字符数和字节数的 Markdown 结果，历史记录展示退出码。只登记了随项目构建的 `text-summary`。
+- **脚本。** Linux 沙箱就绪后，定时任务可选择「文本统计脚本」和工作区文本文件。手动、一次性和 Cron 调度共用 P2 队列和运行历史。脚本出具行数、字符数和字节数的 Markdown 结果。运行历史展示退出码，并提供可预览、下载和复制链接的产物卡片。只登记了随项目构建的 `text-summary`。
 
 ## Compose 与脚本环境
 
@@ -26,7 +26,9 @@ systemd-run --user --unit=agent-workbench-sandbox --collect \
 docker compose -f compose.yaml -f compose.sandbox.yaml --profile web up --build -d
 ```
 
-宿主监督程序先固定已构建镜像的 ID，通过隔离和超时预检后才发布心跳。心跳有效期为 10 秒。Web 对运行目录使用只读挂载，队列 Worker 只读取所属工作区的文件并提交脱离工作区路径的文本副本。监督程序为每次执行创建独立 Compose 容器和 systemd 单元。容器以非 root 身份运行，通过 seccomp、AppArmor、只读根文件系统、断网和 cgroup 限制执行。Bubblewrap 只挂载本次输入和镜像内登记的脚本，运行结果通过 stdout 返回。每次最长 12 秒，单元退出时由宿主清理容器。Web 和 Worker 只挂载运行目录，Docker 与 systemd 的操作权限在宿主监督程序中。
+宿主监督程序先固定已构建镜像的 ID，通过隔离和超时预检后才发布心跳。心跳有效期为 10 秒。Web 对运行目录使用只读挂载，队列 Worker 只读取所属工作区的文件并提交脱离工作区路径的文本副本。监督程序为每次执行创建独立 Compose 容器和 systemd 单元。容器以非 root 身份运行，通过 seccomp、AppArmor、只读根文件系统、断网和 cgroup 限制执行。Bubblewrap 只挂载本次输入和镜像内登记的脚本，登记脚本在每次运行的临时目录写结果，通过沙箱内的本地 stdio MCP 提交内容。监督程序通过 stdout 接收本次运行的产物，由 Worker 校验并发布。每次最长 12 秒，单元退出时由宿主清理容器。Web 和 Worker 只挂载运行目录，Docker 与 systemd 的操作权限在宿主监督程序中。
+
+升级脚本产物协议时需重建沙箱镜像并重启宿主监督程序，再打开脚本入口。
 
 ## 验收记录
 

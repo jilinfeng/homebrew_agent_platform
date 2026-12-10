@@ -21,7 +21,7 @@ import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parent
 DOCKER = shutil.which("docker")
-PROTOCOL = 1
+PROTOCOL = 2
 SCRIPT = "/opt/workbench/text-summary.mjs"
 PROBE = "/opt/workbench/verify.mjs"
 TOKEN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json")
@@ -89,6 +89,10 @@ def verify():
         if (input_dir / "text.txt").read_text() != "隔离检查\n" or (outside / "marker.txt").read_text() != "outside-only":
             raise RuntimeError("Isolation probe changed read-only data")
 
+        result, stdout, stderr = sandbox(input_dir, SCRIPT)
+        if result != 0 or "Text summary" not in script_artifacts(stdout)[0]["content"]:
+            raise RuntimeError("Sandbox artifact publication failed: " + stderr[-800:])
+
         observed = {}
 
         def observe(name):
@@ -140,6 +144,21 @@ def read(path):
         return json.loads(stream.read(420001))
 
 
+def script_artifacts(stdout):
+    if len(stdout.encode()) > 2 * 1024 * 1024:
+        raise ValueError("Script publication exceeds the output limit")
+    files = json.loads(stdout)["artifacts"]
+    if not isinstance(files, list) or not 1 <= len(files) <= 8:
+        raise ValueError("Invalid script publication")
+    for file in files:
+        if not (isinstance(file["name"], str) and len(file["name"]) <= 120
+                and isinstance(file["content"], str) and 0 < len(file["content"].encode()) <= 256 * 1024):
+            raise ValueError("Invalid script artifact")
+    if sum(len(file["content"].encode()) for file in files) > 256 * 1024:
+        raise ValueError("Script artifacts exceed the output limit")
+    return files
+
+
 def handle(request, response):
     answer = {"status": "failed"}
     try:
@@ -157,8 +176,8 @@ def handle(request, response):
             result, stdout, stderr = sandbox(input_dir, SCRIPT)
             if 0 <= result <= 255:
                 answer["exitCode"] = result
-            if result == 0 and 0 < len(stdout.encode()) <= 8000:
-                answer.update(status="ok", markdown=stdout)
+            if result == 0:
+                answer.update(status="ok", artifacts=script_artifacts(stdout))
             elif "Finished with result: timeout" in stderr:
                 answer["status"] = "timeout"
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

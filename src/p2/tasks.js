@@ -230,7 +230,13 @@ export async function automationHistory(workspaceId) {
   const pool = database();
   const [tasks, runs] = await Promise.all([
     pool.query(`SELECT ${taskColumns} FROM p2_tasks WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 100`, [workspaceId]),
-    pool.query(`SELECT ${runColumns} FROM p2_runs WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 100`, [workspaceId]),
+    pool.query(`
+      SELECT ${runColumns}, coalesce((
+        SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'format', a.format, 'size', a.size) ORDER BY a.position)
+        FROM artifacts a WHERE a.automation_run_id = r.id AND r.status = 'completed'
+      ), '[]'::jsonb) AS artifacts
+      FROM p2_runs r WHERE r.workspace_id = $1 ORDER BY r.created_at DESC LIMIT 100
+    `, [workspaceId]),
   ]);
   return { tasks: tasks.rows, runs: runs.rows };
 }
