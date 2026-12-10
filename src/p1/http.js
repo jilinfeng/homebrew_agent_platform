@@ -1,9 +1,15 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { authentication, workbenchOrigins } from "./auth.js";
-import { activeStatuses, eventsPage, personalWorkspace, RequestError } from "./chats.js";
+import { activeStatuses, eventsPage, RequestError } from "./chats.js";
 import { InvalidFile } from "./files.js";
+import { databaseScope, withDatabaseScope } from "./database.js";
+import { automationRole, resolveWorkspace } from "../p5/members.js";
 
-export function workbenchHandler(operation, { mutation = false } = {}) {
+export function requireManager(scope = databaseScope()) {
+  if (!automationRole(scope)) throw new RequestError("forbidden", 403);
+}
+
+export function workbenchHandler(operation, { mutation = false, resource, accountOnly = false } = {}) {
   return async (request, context) => {
     try {
       if (mutation) {
@@ -12,10 +18,14 @@ export function workbenchHandler(operation, { mutation = false } = {}) {
       }
       const session = await authentication().api.getSession({ headers: request.headers });
       if (!session?.user) throw new RequestError("signedOut", 401);
-      const workspaceId = await personalWorkspace(session.user.id);
-      return await operation(request, workspaceId, await context?.params);
+      const params = await context?.params;
+      if (accountOnly) return await operation(request, session.user.id, params);
+      const selected = request.headers.get("x-workbench-workspace") ?? new URL(request.url).searchParams.get("workspace");
+      const scope = await resolveWorkspace(session.user.id, selected, resource?.(params));
+      return await withDatabaseScope(scope, () => operation(request, scope.workspaceId, params));
     } catch (error) {
       if (error instanceof RequestError) return json({ error: error.message }, error.status);
+      if (error.code === "42501") return json({ error: "forbidden" }, 403);
       if (error instanceof InvalidFile) return json({ error: error.message }, 400);
       if (error.code === "ELOOP") return json({ error: "fileForbidden" }, 400);
       if (error.code === "ENOENT") return json({ error: "notFound" }, 404);
@@ -64,8 +74,9 @@ export async function streamEvents(request, workspaceId, id) {
   }
   let cursor = Math.max(0, ...initial.map(Number));
   if (cursor > 2147483647) throw new RequestError("invalidMessage", 400);
-  let page = await eventsPage(workspaceId, id, cursor);
-  if (cursor > page.seq) throw new RequestError("invalidMessage", 400);
+  const scope = databaseScope();
+  const loadPage = () => withDatabaseScope(scope, () => eventsPage(workspaceId, id, cursor));
+  if (cursor > (await loadPage()).seq) throw new RequestError("invalidMessage", 400);
 
   const encoder = new TextEncoder();
   const stop = new AbortController();
@@ -76,24 +87,22 @@ export async function streamEvents(request, workspaceId, id) {
     async pull(controller) {
       try {
         while (!signal.aborted) {
+          const page = await loadPage();
           if (page.events.length > 0) {
             for (const { seq, payload } of page.events) {
               controller.enqueue(encoder.encode(`id: ${seq}\ndata: ${JSON.stringify(payload)}\n\n`));
               cursor = seq;
             }
             if (!activeStatuses.includes(page.status) && cursor >= page.seq) controller.close();
-            else page = await eventsPage(workspaceId, id, cursor);
             return;
           }
           if (!activeStatuses.includes(page.status) || Date.now() >= deadline) break;
           if (Date.now() >= ping) {
             controller.enqueue(encoder.encode(": open\n\n"));
             ping = Date.now() + 7000;
-            page = await eventsPage(workspaceId, id, cursor);
             return;
           }
           await delay(300, undefined, { signal });
-          page = await eventsPage(workspaceId, id, cursor);
         }
         if (!stop.signal.aborted) controller.close();
       } catch {

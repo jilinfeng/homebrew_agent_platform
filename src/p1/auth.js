@@ -1,5 +1,5 @@
 import { betterAuth } from "better-auth";
-import { database } from "./database.js";
+import { rawDatabase } from "./database.js";
 
 let instance;
 
@@ -20,7 +20,7 @@ export function createAuth({ provisioning = false } = {}) {
     baseURL,
     trustedOrigins,
     secret,
-    database: database(),
+    database: rawDatabase(),
     emailAndPassword: { enabled: true, disableSignUp: !provisioning, autoSignIn: false, minPasswordLength: 12 },
     advanced: { useSecureCookies: new URL(baseURL).protocol === "https:" },
   });

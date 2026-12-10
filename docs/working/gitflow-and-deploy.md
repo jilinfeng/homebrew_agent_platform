@@ -30,6 +30,8 @@ workbench run --rm --no-deps migrate migrate
 workbench up -d --no-build
 ```
 
+从含 P5 的版本开始，环境文件还需要设置不同于 `POSTGRES_PASSWORD` 且彼此独立的 `WORKBENCH_WEB_DB_PASSWORD` 和 `WORKBENCH_WORKER_DB_PASSWORD`。迁移服务创建和更新这两个受限 PostgreSQL 登录角色。保留原 `BETTER_AUTH_SECRET`、`P3_CREDENTIAL_SECRET`、PostgreSQL 实例及两个文件卷，旧账号和文件沿用原归属。局域网入口继续使用原 HTTP 地址。
+
 升级时先停止 Web 和 Worker，再执行迁移。确认迁移退出码为 0 后启动服务，并检查登录、聊天和下载。反向代理容器在 Web 重建后重启，以重新解析 Web 服务地址。账号创建使用 `workbench run --rm --no-deps -T migrate create-account <邮箱>`，从标准输入传入密码。
 
 ## 备份、恢复与回滚
@@ -53,7 +55,7 @@ workbench start worker web
 workbench restart nginx
 ```
 
-恢复演练使用独立 Compose 项目、新数据库和新数据卷。核对备份校验值，通过 `pg_restore --exit-on-error --no-owner` 导入空数据库，再将两个压缩包分别解到对应空卷，保留其中原有的数字 UID 和 GID。启动指定版本，实际打开旧会话并下载工作区文件和产物，确认记录与文件配对。
+恢复演练使用独立 Compose 项目、新数据库和新数据卷。恢复含 P5 的数据库备份时，在目标集群用对应版本运行 `workbench run --rm --no-deps migrate configure-roles`，为备份中的授权记录预建角色。保留 `pg_restore` 的权限恢复。核对备份校验值，通过 `pg_restore --exit-on-error --no-owner` 导入空数据库，再将两个压缩包分别解到对应空卷，保留其中原有的数字 UID 和 GID。启动指定版本，实际打开旧会话并下载工作区文件和产物，确认记录与文件配对。
 
 应用回滚优先切回上一个兼容的数据版本和已记录的镜像。如果旧应用不能使用已迁移的数据库，在独立卷中恢复同一时间点的三个备份，复验后再切换入口。保留当前卷和切换前的安全快照，便于重新上线。首次发布没有历史标签时，可以停止新入口并保留卷，必要时再从验证过的备份重建。
 

@@ -1,5 +1,5 @@
 import { RequestError, uuid } from "../../../../src/p1/chats.js";
-import { json, requestJson, workbenchHandler } from "../../../../src/p1/http.js";
+import { json, requestJson, requireManager, workbenchHandler } from "../../../../src/p1/http.js";
 import { importSkill, listSkills, skillAttachment, toggleSkill } from "../../../../src/p3/skills.js";
 import { deleteMemory, listMemories, saveMemory } from "../../../../src/p3/memory.js";
 import { checkContext7, configureContext7, context7Settings } from "../../../../src/p3/mcp.js";
@@ -25,9 +25,11 @@ export const GET = workbenchHandler(async (request, workspaceId, { parts = [] })
     });
   }
   throw new RequestError("notFound", 404);
-});
+}, { resource: ({ parts = [] }) => parts.length === 3 && parts[0] === "skills" && parts[2] === "attachment"
+  ? ["skill", parts[1]] : undefined });
 
 export const POST = workbenchHandler(async (request, workspaceId, { parts = [] }) => {
+  if (["skills", "context7"].includes(parts[0])) requireManager();
   if (parts.length === 1 && parts[0] === "skills") return json(await importSkill(workspaceId, await requestJson(request, 400000)), 201);
   if (parts.length === 1 && parts[0] === "memory") return json(await saveMemory(workspaceId, null, await requestJson(request, 10000)), 201);
   if (parts.length === 2 && parts[0] === "context7" && parts[1] === "check") return json(await checkContext7(workspaceId));
@@ -36,6 +38,7 @@ export const POST = workbenchHandler(async (request, workspaceId, { parts = [] }
 
 export const PATCH = workbenchHandler(async (request, workspaceId, { parts = [] }) => {
   const [resource, id] = parts;
+  if (["skills", "context7"].includes(resource)) requireManager();
   if (parts.length === 2 && resource === "skills") {
     await toggleSkill(workspaceId, id, (await requestJson(request, 200))?.enabled);
     return json({ ok: true });
