@@ -1,8 +1,8 @@
-import { cancelRun, chatHistory, importPreviewChat, recentChats, RequestError, uuid } from "../../../../src/p1/chats.js";
-import { listFiles, readWorkspaceFile, writeWorkspaceFile } from "../../../../src/p1/files.js";
-import { artifactResponse, getArtifact } from "../../../../src/p1/artifacts.js";
-import { databaseScope } from "../../../../src/p1/database.js";
-import { json, requestJson, streamEvents, workbenchHandler } from "../../../../src/p1/http.js";
+import { cancelRun, chatHistory, importPreviewChat, recentChats, RequestError, uuid } from "../../../../src/workbench/chats.js";
+import { listFiles, readWorkspaceFile, writeWorkspaceFile } from "../../../../src/workbench/files.js";
+import { artifactResponse, getArtifact } from "../../../../src/workbench/artifacts.js";
+import { databaseScope } from "../../../../src/workbench/database.js";
+import { json, requestJson, streamEvents, workbenchHandler } from "../../../../src/workbench/http.js";
 
 export const runtime = "nodejs";
 

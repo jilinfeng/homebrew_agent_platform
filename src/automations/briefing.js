@@ -2,10 +2,10 @@ import { readFile, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
-import { createWorker, modelProfile } from "../worker.js";
-import { fetchDeepSeekPage } from "../web-access.js";
-import { liveWebTools, readWebSources, sourceURL, webSourcesMarkdown } from "../p1/live-web.js";
-import { checkRunTools } from "../p3/run-capabilities.js";
+import { createWorker, modelProfile } from "../agent-runtime/pi-session.js";
+import { fetchDeepSeekPage } from "../agent-runtime/web-access.js";
+import { liveWebTools, readWebSources, sourceURL, webSourcesMarkdown } from "../agent-runtime/live-web.js";
+import { checkRunTools } from "../capabilities/run-capabilities.js";
 
 export class BriefingError extends Error {}
 

@@ -90,10 +90,27 @@ test "$(docker exec "$postgres_container" psql -XAtq -v ON_ERROR_STOP=1 -U "$PGU
 diff -r "$stage/p4/workspace" "$stage/rollback/workspace"
 printf 'P4 database and workspace rollback verified\n'
 
+mkdir "$stage/previous-p5"
+git archive v0.2.0 | tar -x -C "$stage/previous-p5"
+ln -s "$PWD/node_modules" "$stage/previous-p5/node_modules"
+(
+  export PGDATABASE=p5_rollback P1_DATA_DIR="$stage/rollback/workspace" P1_ARTIFACT_DIR="$stage/rollback/artifacts"
+  (cd "$stage/previous-p5" && node src/p1/setup.js migrate)
+  migration_versions() {
+    docker exec "$postgres_container" psql -XAtq -v ON_ERROR_STOP=1 -U "$PGUSER" -d "$PGDATABASE" \
+      -c 'SELECT version FROM p1_schema_migrations ORDER BY version'
+  }
+  versions="$(migration_versions)"
+  grep -Fxq '../p5/schema.sql' <<< "$versions"
+  node src/workbench/setup.js migrate
+  test "$(migration_versions)" = "$versions"
+)
+printf 'Existing v0.2.0 P5 migration history preserved after the directory move\n'
+
 mv "$stage/p4" "$stage/p5"
 export P1_DATA_DIR="$stage/p5/workspace" P1_ARTIFACT_DIR="$stage/p5/artifacts"
-node src/p1/setup.js migrate
-node src/p1/setup.js migrate
+node src/workbench/setup.js migrate
+node src/workbench/setup.js migrate
 snapshot p5
 restore p5 p5_restored restored
 

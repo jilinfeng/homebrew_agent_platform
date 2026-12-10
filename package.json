@@ -12,10 +12,10 @@
     "build:web": "next build",
     "start:web": "next start --hostname 127.0.0.1",
     "test": "node --test",
-    "smoke:qwen": "node src/smoke.js qwen",
-    "smoke:deepseek": "node src/smoke.js deepseek",
-    "smoke:glm": "node src/smoke.js glm",
-    "smoke:web": "node src/smoke.js web"
+    "smoke:qwen": "node src/agent-runtime/smoke.js qwen",
+    "smoke:deepseek": "node src/agent-runtime/smoke.js deepseek",
+    "smoke:glm": "node src/agent-runtime/smoke.js glm",
+    "smoke:web": "node src/agent-runtime/smoke.js web"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.9.0",

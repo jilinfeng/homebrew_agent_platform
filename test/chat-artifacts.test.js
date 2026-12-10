@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { artifactTool } from "../src/p1/artifacts.js";
-import { checkStaticHTML, csvPreview } from "../src/p1/artifact-preview.js";
+import { artifactTool } from "../src/workbench/artifacts.js";
+import { checkStaticHTML, csvPreview } from "../src/workbench/artifact-preview.js";
 
 test("static HTML accepts report markup and rejects active content and resource URLs", () => {
   checkStaticHTML('<!doctype html><meta charset="utf-8"><style>td { color: green }</style><h1>简报</h1><table><tr><td>张三</td></tr></table>');

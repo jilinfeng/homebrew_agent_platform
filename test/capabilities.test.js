@@ -3,11 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { database } from "../src/p1/database.js";
-import { checkContext7, configureContext7, needsContext7 } from "../src/p3/mcp.js";
-import { checkRunTools, runCapabilities } from "../src/p3/run-capabilities.js";
-import { matchesPhrase, selectSkill } from "../src/p3/skills.js";
-import { createWorker, modelProfile } from "../src/worker.js";
+import { database } from "../src/workbench/database.js";
+import { checkContext7, configureContext7, needsContext7 } from "../src/capabilities/mcp.js";
+import { checkRunTools, runCapabilities } from "../src/capabilities/run-capabilities.js";
+import { matchesPhrase, selectSkill } from "../src/capabilities/skills.js";
+import { createWorker, modelProfile } from "../src/agent-runtime/pi-session.js";
 
 const workspaceId = "11111111-1111-4111-8111-111111111111";
 

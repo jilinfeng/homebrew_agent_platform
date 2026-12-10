@@ -1,13 +1,13 @@
-import { database, scopedLockedConnection, transaction, withDatabaseScope } from "../p1/database.js";
-import { RequestError, uuid } from "../p1/chats.js";
+import { database, scopedLockedConnection, transaction, withDatabaseScope } from "../workbench/database.js";
+import { RequestError, uuid } from "../workbench/chats.js";
 import { automationBoss, runQueue, triggerQueue } from "./queue.js";
 import { dispatchCronTasks, dispatchScheduledTask, skipOverdueOneTimeTasks } from "./tasks.js";
 import { crossedCronMinute } from "./cron.js";
 import { BriefingError, draftBriefing } from "./briefing.js";
-import { runCapabilities } from "../p3/run-capabilities.js";
-import { draftScript, ScriptError } from "../p3/scripts.js";
+import { runCapabilities } from "../capabilities/run-capabilities.js";
+import { draftScript, ScriptError } from "../capabilities/scripts.js";
 import { briefingArtifact, preparedAutomationArtifacts, stageAutomationArtifacts } from "./reports.js";
-import { commitArtifacts } from "../p1/artifacts.js";
+import { commitArtifacts } from "../workbench/artifacts.js";
 
 const active = ["queued", "running", "publishing"];
 

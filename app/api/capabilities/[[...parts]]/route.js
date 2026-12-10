@@ -1,9 +1,9 @@
-import { RequestError, uuid } from "../../../../src/p1/chats.js";
-import { json, requestJson, requireManager, workbenchHandler } from "../../../../src/p1/http.js";
-import { importSkill, listSkills, skillAttachment, toggleSkill } from "../../../../src/p3/skills.js";
-import { deleteMemory, listMemories, saveMemory } from "../../../../src/p3/memory.js";
-import { checkContext7, configureContext7, context7Settings } from "../../../../src/p3/mcp.js";
-import { scriptSettings } from "../../../../src/p3/scripts.js";
+import { RequestError, uuid } from "../../../../src/workbench/chats.js";
+import { json, requestJson, requireManager, workbenchHandler } from "../../../../src/workbench/http.js";
+import { importSkill, listSkills, skillAttachment, toggleSkill } from "../../../../src/capabilities/skills.js";
+import { deleteMemory, listMemories, saveMemory } from "../../../../src/capabilities/memory.js";
+import { checkContext7, configureContext7, context7Settings } from "../../../../src/capabilities/mcp.js";
+import { scriptSettings } from "../../../../src/capabilities/scripts.js";
 
 export const runtime = "nodejs";
 

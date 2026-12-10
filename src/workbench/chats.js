@@ -1,5 +1,5 @@
 import { database, databaseScope, transaction } from "./database.js";
-import { checkedSkillVersion } from "../p3/skills.js";
+import { checkedSkillVersion } from "../capabilities/skills.js";
 
 export const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export const models = ["deepseek", "glm", "qwen"];

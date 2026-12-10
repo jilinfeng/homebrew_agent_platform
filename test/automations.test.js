@@ -4,12 +4,12 @@ import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { database } from "../src/p1/database.js";
-import { automationBoss } from "../src/p2/queue.js";
-import { cronOccurrence, crossedCronMinute } from "../src/p2/cron.js";
-import { commitArtifacts } from "../src/p1/artifacts.js";
-import { briefingArtifact, preparedAutomationArtifacts, reportDigest, stageAutomationArtifacts } from "../src/p2/reports.js";
-import { runCapabilities } from "../src/p3/run-capabilities.js";
+import { database } from "../src/workbench/database.js";
+import { automationBoss } from "../src/automations/queue.js";
+import { cronOccurrence, crossedCronMinute } from "../src/automations/cron.js";
+import { commitArtifacts } from "../src/workbench/artifacts.js";
+import { briefingArtifact, preparedAutomationArtifacts, reportDigest, stageAutomationArtifacts } from "../src/automations/reports.js";
+import { runCapabilities } from "../src/capabilities/run-capabilities.js";
 
 test("a daily schedule at 09:00 Shanghai resolves to 01:00 UTC", () => {
   const [next] = automationBoss().previewSchedule("0 9 * * *", {
@@ -137,7 +137,7 @@ test("a briefing recovers a source from its search when the model's selected pag
     });
   });
 
-  const { draftBriefing } = await import("../src/p2/briefing.js");
+  const { draftBriefing } = await import("../src/automations/briefing.js");
   const run = { id: randomUUID(), workspace_id: randomUUID(), model: "qwen", topic: "查 React 官方文档" };
   const capabilities = await runCapabilities(run.workspace_id, run.topic);
   const report = await draftBriefing(run, new AbortController(), capabilities);

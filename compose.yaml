@@ -49,7 +49,7 @@ services:
       context: .
       target: workbench-worker
     image: ${WORKBENCH_WORKER_IMAGE:-local-ai-agent-workbench-worker:p2}
-    entrypoint: ["node", "src/p1/setup.js"]
+    entrypoint: ["node", "src/workbench/setup.js"]
     command: ["migrate"]
     environment:
       <<: *workbench-auth
