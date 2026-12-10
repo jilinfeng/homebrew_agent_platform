@@ -46,7 +46,7 @@ services:
     build:
       context: .
       target: workbench-worker
-    image: ${WORKBENCH_WORKER_IMAGE:-local-ai-agent-workbench-worker:p1}
+    image: ${WORKBENCH_WORKER_IMAGE:-local-ai-agent-workbench-worker:p2}
     entrypoint: ["node", "src/p1/setup.js"]
     command: ["migrate"]
     environment: *workbench-auth
@@ -55,7 +55,7 @@ services:
 
   worker:
     profiles: [web]
-    image: ${WORKBENCH_WORKER_IMAGE:-local-ai-agent-workbench-worker:p1}
+    image: ${WORKBENCH_WORKER_IMAGE:-local-ai-agent-workbench-worker:p2}
     pull_policy: never
     init: true
     restart: unless-stopped

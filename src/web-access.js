@@ -46,7 +46,9 @@ async function publicUrl(value) {
   return target.href;
 }
 
-async function fetchDeepSeekPage(url, key, signal) {
+export async function fetchDeepSeekPage(url, signal) {
+  const key = process.env.DEEPSEEK_API_KEY?.trim();
+  if (!key) throw new Error("Missing DEEPSEEK_API_KEY");
   const target = await publicUrl(url);
   const timeout = AbortSignal.timeout(30000);
   const response = await fetch(`${config.deepseekBaseUrl}/v1/tools/fetch`, {
@@ -114,7 +116,7 @@ export async function loadDeepSeekWebExtension(runDir) {
       description: "Read a public webpage as Markdown using DeepSeek Fetch.",
       parameters: Type.Object({ url: Type.String({ minLength: 1, maxLength: 4096 }) }, { additionalProperties: false }),
       async execute(_callId, { url }, signal) {
-        const page = await fetchDeepSeekPage(url, key, signal);
+        const page = await fetchDeepSeekPage(url, signal);
         return {
           content: [{ type: "text", text: page.content }],
           structuredContent: { urls: [page] },

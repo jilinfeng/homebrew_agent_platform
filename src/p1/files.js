@@ -12,7 +12,7 @@ const root = () => resolve(/* turbopackIgnore: true */ process.env.P1_DATA_DIR |
 
 export class InvalidFile extends Error {}
 
-async function fileDirectory(workspaceId) {
+export async function fileDirectory(workspaceId) {
   if (!uuid.test(workspaceId)) throw new InvalidFile("fileForbidden");
   const base = root();
   await mkdir(base, { recursive: true, mode: 0o700 });

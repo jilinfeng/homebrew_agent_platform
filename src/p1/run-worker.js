@@ -2,7 +2,8 @@ import { copyFile, mkdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createWorker, modelProfile } from "../worker.js";
-import { loadDeepSeekWebExtension, webToolNames } from "../web-access.js";
+import { liveWebTools } from "./live-web.js";
+import { startAutomationWorker } from "../p2/worker.js";
 import { activeStatuses, appendRunEvent } from "./chats.js";
 import { database, transaction } from "./database.js";
 import { workspaceTools } from "./files.js";
@@ -105,17 +106,14 @@ async function runJob(client, run) {
       sessionFile = join(sessionDir, basename(previous));
       await copyFile(previous, sessionFile);
     }
-    const web = process.env.DEEPSEEK_API_KEY?.trim()
-      ? [await loadDeepSeekWebExtension(runDir)]
-      : [];
+    const web = await liveWebTools();
     const tools = workspaceTools(run.workspace_id);
-    const extensionTools = web.length ? webToolNames : [];
+    const { extensionTools } = web;
     const worker = await createWorker({
       profile: modelProfile(run.model),
       runDir,
       tools,
-      extensionFactories: web,
-      extensionTools,
+      ...web,
       systemPrompt: promptFor(run.locale),
       smokeContext: false,
     });
@@ -177,8 +175,10 @@ async function runJob(client, run) {
   if (!completed) await rm(runDir, { recursive: true, force: true });
 }
 
-console.log("P1 Worker ready");
+let stopAutomation;
 try {
+  stopAutomation = await startAutomationWorker(stopping.signal);
+  console.log("Workbench Worker ready");
   while (!stopping.signal.aborted) {
     let client;
     let run;
@@ -208,5 +208,6 @@ try {
     if (!run && !stopping.signal.aborted) await delay(350);
   }
 } finally {
+  await stopAutomation?.();
   await pool.end();
 }

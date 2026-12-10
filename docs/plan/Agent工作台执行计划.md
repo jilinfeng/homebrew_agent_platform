@@ -61,7 +61,7 @@
 
 # 分期执行与验收
 
-P0 的 Worker 和 x86 部署条件及 P1 的工作台聊天链路已通过功能验收。下一阶段打通后台运行和每日简报，再扩充能力和发布。 [分阶段执行清单](分阶段执行清单.md) · [P0 验收记录](../working/p0-validation.md) · [P1 验收记录](../working/p1-validation.md)
+P0 的 Worker 和 x86 部署条件、P1 的工作台聊天链路，以及 P2 的后台运行和每日简报已通过功能验收。接下来按计划扩充技能、MCP、长期记忆和登记脚本。 [分阶段执行清单](分阶段执行清单.md) · [P0 验收记录](../working/p0-validation.md) · [P1 验收记录](../working/p1-validation.md) · [P2 验收记录](../working/p2-validation.md)
 
 | 阶段 | 交付物 | 验收门槛 |
 | --- | --- | --- |
