@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { database, transaction } from "../p1/database.js";
 import { models, RequestError, uuid } from "../p1/chats.js";
 import { automationQueue, queueConnection, runQueue, triggerQueue } from "./queue.js";
+import { checkedSkillVersion } from "../p3/skills.js";
+import { scriptSettings, validateScriptRequest } from "../p3/scripts.js";
 import { cronOccurrence } from "./cron.js";
 
 const maxDelayMs = 90000;
-const taskColumns = "id, title, topic, model, kind, timezone, fire_at, cron, status, created_at";
-const runColumns = "id, task_id, chat_id, title, model, source, status, scheduled_for, error, sources, created_at, started_at, finished_at";
+const taskColumns = "id, title, topic, model, kind, timezone, fire_at, cron, status, created_at, skill_version_id, script_id, script_input";
+const runColumns = "id, task_id, chat_id, title, model, source, status, scheduled_for, error, sources, created_at, started_at, finished_at, script_id, script_exit_code";
 
 function checkedText(value, max, optional = false) {
   if (optional && value === undefined) return "";
@@ -84,11 +86,15 @@ export async function createTask(workspaceId, input) {
       return { id };
     }
     const draft = await parseTask(input, queue);
+    const skill = await checkedSkillVersion(client, workspaceId, input.skillVersionId);
+    const { scriptId, scriptInput } = validateScriptRequest(input);
+    if (scriptId && !(await scriptSettings()).length) throw new RequestError("scriptUnavailable", 409);
+    if (scriptId && skill) throw new RequestError("invalidTask", 400);
     const { rows: [task] } = await client.query(`
-      INSERT INTO p2_tasks(id, workspace_id, title, topic, model, kind, timezone, fire_at, cron)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      INSERT INTO p2_tasks(id, workspace_id, title, topic, model, kind, timezone, fire_at, cron, skill_version_id, script_id, script_input)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
       ON CONFLICT (id) DO NOTHING RETURNING *
-    `, [draft.id, workspaceId, draft.title, draft.topic, draft.model, draft.kind, draft.timezone, draft.fireAt, draft.cron]);
+    `, [draft.id, workspaceId, draft.title, draft.topic, draft.model, draft.kind, draft.timezone, draft.fireAt, draft.cron, skill, scriptId, scriptInput]);
     if (!task) await lockedTask(client, workspaceId, draft.id);
     else if (task.kind === "once") await scheduleOneTimeTask(queue, client, task);
     return { id: draft.id };
@@ -97,12 +103,12 @@ export async function createTask(workspaceId, input) {
 
 async function insertRun(queue, client, row) {
   const { rows: [run] } = await client.query(`
-    INSERT INTO p2_runs(id, workspace_id, task_id, chat_id, title, topic, model, source, scheduled_for, status, finished_at)
+    INSERT INTO p2_runs(id, workspace_id, task_id, chat_id, title, topic, model, source, scheduled_for, status, finished_at, skill_version_id, script_id, script_input)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-      CASE WHEN $10 = 'skipped' THEN clock_timestamp() END)
+      CASE WHEN $10 = 'skipped' THEN clock_timestamp() END, $11, $12, $13)
     ON CONFLICT (id) DO NOTHING RETURNING id
   `, [row.id, row.workspaceId, row.taskId ?? null, row.chatId ?? null, row.title, row.topic,
-    row.model, row.source, row.scheduledFor ?? null, row.status ?? "queued"]);
+    row.model, row.source, row.scheduledFor ?? null, row.status ?? "queued", row.skillVersionId ?? null, row.scriptId ?? null, row.scriptInput ?? null]);
   if (!run) {
     const { rows: [prior] } = await client.query(
       "SELECT workspace_id, task_id, chat_id, source FROM p2_runs WHERE id = $1", [row.id],
@@ -121,6 +127,7 @@ async function insertRun(queue, client, row) {
 function taskRun(task, values) {
   return {
     workspaceId: task.workspace_id, taskId: task.id, title: task.title, topic: task.topic, model: task.model,
+    skillVersionId: task.skill_version_id, scriptId: task.script_id, scriptInput: task.script_input,
     ...values,
   };
 }
@@ -145,8 +152,13 @@ export async function runBriefingFromChat(workspaceId, input) {
       const chat = await client.query("SELECT id FROM p1_sessions WHERE id = $1 AND workspace_id = $2", [chatId, workspaceId]);
       if (!chat.rowCount) throw new RequestError("notFound", 404);
     }
+    const { rows: [prior] } = await client.query(`
+      SELECT id FROM p2_runs WHERE id = $1 AND workspace_id = $2 AND source = 'chat' AND chat_id IS NOT DISTINCT FROM $3
+    `, [id, workspaceId, chatId]);
+    if (prior) return { id };
+    const skillVersionId = await checkedSkillVersion(client, workspaceId, input.skillVersionId);
     return insertRun(queue, client, {
-      id, workspaceId, chatId, title: Array.from(topic).slice(0, 60).join("") || "每日简报", model, topic, source: "chat",
+      id, workspaceId, chatId, skillVersionId, title: Array.from(topic).slice(0, 60).join("") || "每日简报", model, topic, source: "chat",
     });
   });
 }

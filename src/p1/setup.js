@@ -15,7 +15,7 @@ try {
       await client.query("CREATE TABLE IF NOT EXISTS p1_schema_migrations (version text PRIMARY KEY)");
       const { rows } = await client.query("SELECT version FROM p1_schema_migrations");
       const applied = new Set(rows.map(({ version }) => version));
-      for (const migration of ["schema.sql", "preview.sql", "../p2/schema.sql", "../p2/cron-cursor.sql"]) {
+      for (const migration of ["schema.sql", "preview.sql", "../p2/schema.sql", "../p2/cron-cursor.sql", "../p3/schema.sql", "artifacts.sql"]) {
         if (applied.has(migration)) continue;
         const schema = await readFile(new URL(migration, import.meta.url), "utf8");
         await transaction(client, async (connection) => {

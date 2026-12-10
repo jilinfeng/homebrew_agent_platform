@@ -1,6 +1,6 @@
 export const automationCopy = {
   "zh-CN": {
-    title: "定时任务", makeBriefing: "生成简报", newTask: "新建定时任务", taskList: "任务",
+    title: "定时任务", newTask: "新建定时任务", taskList: "任务",
     history: "运行历史", name: "任务名称", topic: "简报主题（可选）", model: "模型",
     cadence: "触发方式", kind: { manual: "手动", once: "一次性", cron: "周期运行" },
     time: "执行时间", timezone: "时区", cron: "Cron 表达式", save: "保存任务", close: "关闭",
@@ -34,7 +34,7 @@ export const automationCopy = {
     },
   },
   en: {
-    title: "Scheduled tasks", makeBriefing: "Create briefing", newTask: "New scheduled task", taskList: "Tasks",
+    title: "Scheduled tasks", newTask: "New scheduled task", taskList: "Tasks",
     history: "Run history", name: "Task name", topic: "Briefing topic (optional)", model: "Model",
     cadence: "Trigger", kind: { manual: "Manual", once: "One-time", cron: "Recurring" },
     time: "Run at", timezone: "Time zone", cron: "Cron expression", save: "Save task", close: "Close",

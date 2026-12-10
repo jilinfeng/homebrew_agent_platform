@@ -9,7 +9,10 @@ import {
 } from "lucide-react";
 import { brandName, defaultLocale, isLocale, translations } from "./i18n.js";
 import AutomationPanel from "./automations.jsx";
+import Capabilities, { SkillOptions } from "./capabilities.jsx";
+import { capabilityCopy } from "./capability-copy.js";
 import { automationCopy } from "./automation-copy.js";
+import { ArtifactCards, ArtifactDialog } from "./artifacts.jsx";
 
 const localeKey = "agent-workbench:locale";
 const previewKey = "home-agent-workbench:v1";
@@ -19,7 +22,6 @@ const models = [
   ["glm", "GLM-5.3-Flash"],
   ["qwen", "Qwen"],
 ];
-const pendingIcons = [Sparkles, LibraryBig];
 const starterIcons = [ListTodo, CalendarDays, Mail];
 
 function recentTime(value, locale, copy) {
@@ -31,7 +33,7 @@ function recentTime(value, locale, copy) {
   return new Intl.DateTimeFormat(locale, { month: "numeric", day: "numeric" }).format(date);
 }
 
-function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, onAutomation, automation, importPreview, importing, locale, copy }) {
+function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, onAutomation, automation, onCapabilities, capabilities, importPreview, importing, locale, copy }) {
   return (
     <>
       {open && <button className="nav-backdrop" aria-label={copy.closeNavigation} onClick={onClose} />}
@@ -52,11 +54,12 @@ function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, on
           <button type="button" className="feature-link automation-entry" aria-current={automation ? "page" : undefined} onClick={onAutomation}>
             <CalendarDays size={17} strokeWidth={1.7} /><span>{copy.links[0]}</span>
           </button>
-          {pendingIcons.map((Icon, index) => (
-            <button type="button" className="feature-link" key={index} disabled>
-              <Icon size={17} strokeWidth={1.7} /><span>{copy.links[index + 1]}<small>{copy.pending}</small></span>
-            </button>
-          ))}
+          <button type="button" className="feature-link" aria-current={capabilities ? "page" : undefined} onClick={onCapabilities}>
+            <Sparkles size={17} strokeWidth={1.7} /><span>{capabilityCopy[locale].title}</span>
+          </button>
+          <button type="button" className="feature-link" disabled>
+            <LibraryBig size={17} strokeWidth={1.7} /><span>{copy.links[2]}<small>{copy.pending}</small></span>
+          </button>
         </nav>
 
         <section className="recents" aria-label={copy.recent}>
@@ -123,7 +126,7 @@ function SearchDialog({ onClose, onSelect, locale, copy }) {
   );
 }
 
-function Composer({ draft, inputRef, generating, busy, model, onModel, onDraft, onSend, onStop, onBriefing, briefingBusy, briefingLabel, copy }) {
+function Composer({ draft, inputRef, generating, busy, model, onModel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy }) {
   return (
     <form className="composer" onSubmit={onSend}>
       <textarea
@@ -138,15 +141,19 @@ function Composer({ draft, inputRef, generating, busy, model, onModel, onDraft, 
         }}
       />
       <div className="composer-tools">
-        <label className="model-chip">
-          <span aria-hidden="true" />
-          <select value={model} onChange={(event) => onModel(event.target.value)} aria-label={copy.model} disabled={busy}>
-            {models.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-          </select>
-        </label>
+        <div className="composer-options">
+          <label className="model-chip">
+            <span aria-hidden="true" />
+            <select value={model} onChange={(event) => onModel(event.target.value)} aria-label={copy.model} disabled={busy}>
+              {models.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>
+          {skills.some(({ enabled }) => enabled) && <label className="model-chip composer-skill">
+            <select value={skillVersionId} aria-label={skillCopy.selectSkill} disabled={busy}
+              onChange={(event) => onSkill(event.target.value)}><SkillOptions skills={skills} copy={skillCopy} /></select>
+          </label>}
+        </div>
         <div className="composer-actions">
-          <button type="button" className="automation-button composer-briefing" onClick={onBriefing}
-            disabled={briefingBusy || draft.trim().length > 1000}>{briefingLabel}</button>
           <span className="keyboard-hint">{copy.submitHint}</span>
           {generating ? <button className="send-button stop-button" type="button" aria-label={copy.stop} title={copy.stop} onClick={onStop}><Square size={15} fill="currentColor" /></button>
             : <button className="send-button" type="submit" aria-label={copy.send} title={copy.send} disabled={busy || !draft.trim()}><ArrowUp size={19} strokeWidth={2} /></button>}
@@ -159,7 +166,7 @@ function Composer({ draft, inputRef, generating, busy, model, onModel, onDraft, 
 async function api(url, { data, ...options } = {}) {
   const response = await fetch(url, data === undefined ? options : {
     ...options,
-    method: "POST",
+    method: options.method ?? "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
@@ -303,9 +310,10 @@ export default function Workbench() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [automationOpen, setAutomationOpen] = useState(false);
-  const [highlightRun, setHighlightRun] = useState(null);
-  const [briefingBusy, setBriefingBusy] = useState(false);
-  const briefingRequest = useRef(null);
+  const [capabilitiesOpen, setCapabilitiesOpen] = useState(false);
+  const [capabilities, setCapabilities] = useState(null);
+  const [skillVersionId, setSkillVersionId] = useState("");
+  const [artifactId, setArtifactId] = useState(null);
   const [notice, setNotice] = useState(null);
   const [revision, setRevision] = useState(0);
   const [hasPreview, setHasPreview] = useState(false);
@@ -314,12 +322,17 @@ export default function Workbench() {
   const bottomRef = useRef(null);
   const selection = useRef(0);
   const copy = translations[locale];
+  const skillCopy = capabilityCopy[locale];
   const activeRun = current?.runs.find(({ status }) => activeStatuses.includes(status));
 
   async function loadAccount() {
     const session = await api("/api/auth/get-session");
     setAccount(session?.user ?? null);
-    if (session?.user) setActiveId(new URL(location.href).searchParams.get("chat"));
+    if (session?.user) {
+      const params = new URL(location.href).searchParams;
+      setActiveId(params.get("chat"));
+      setArtifactId(params.get("artifact"));
+    }
   }
 
   useEffect(() => {
@@ -331,6 +344,27 @@ export default function Workbench() {
     }
     loadAccount().catch(() => { setAccount(null); setNotice("unavailable"); });
   }, []);
+
+  async function loadCapabilities(signal) {
+    const data = await api("/api/capabilities", { signal });
+    if (signal?.aborted) return;
+    setCapabilities(data);
+    setSkillVersionId((id) => data.skills.some((skill) => skill.id === id && skill.enabled) ? id : "");
+  }
+
+  useEffect(() => {
+    if (!account) {
+      setCapabilities(null);
+      setCapabilitiesOpen(false);
+      setSkillVersionId("");
+      return;
+    }
+    const controller = new AbortController();
+    loadCapabilities(controller.signal).catch(() => {
+      if (!controller.signal.aborted && capabilitiesOpen) setNotice("capabilityError");
+    });
+    return () => controller.abort();
+  }, [account, automationOpen, capabilitiesOpen]);
 
   function toggleLanguage() {
     const chosen = locale === defaultLocale ? "en" : defaultLocale;
@@ -412,7 +446,8 @@ export default function Workbench() {
         setCurrent((chat) => chat ? {
           ...chat,
           runs: chat.runs.map((run) => run.id === id && seq > run.seq
-            ? { ...run, seq, answer: run.answer + (event.delta || ""), status: event.status || run.status, error: event.error }
+            ? { ...run, seq, answer: run.answer + (event.delta || ""), status: event.status || run.status,
+              error: event.error, artifacts: event.artifacts ?? run.artifacts }
             : run),
         } : chat);
         if (event.status && !activeStatuses.includes(event.status)) {
@@ -436,6 +471,8 @@ export default function Workbench() {
   function selectChat(id) {
     selection.current += 1;
     setAutomationOpen(false);
+    setCapabilitiesOpen(false);
+    setSkillVersionId("");
     if (id !== activeId) setCurrent(null);
     setActiveId(id);
     storeSelectedChat(id);
@@ -460,7 +497,7 @@ export default function Workbench() {
     const runId = crypto.randomUUID();
     const selectionAtSend = selection.current;
     try {
-      await api("/api/chat", { data: { id, runId, model, prompt, locale } });
+      await api("/api/chat", { data: { id, runId, model, prompt, locale, skillVersionId: skillVersionId || null } });
       const chat = await api(`/api/workbench/chats/${id}`);
       if (selection.current === selectionAtSend) {
         if (id !== activeId) { setActiveId(id); storeSelectedChat(id); }
@@ -476,30 +513,26 @@ export default function Workbench() {
     }
   }
 
-  function showAutomation(runId = null) {
-    setHighlightRun(runId);
+  function showAutomation() {
     setAutomationOpen(true);
+    setCapabilitiesOpen(false);
     setNavOpen(false);
     setNotice(null);
   }
 
-  async function queueBriefing() {
-    if (briefingBusy) return;
-    setBriefingBusy(true);
-    const topic = draft.trim();
-    const chatId = current?.id;
-    const payload = { topic, model, chatId };
-    if (JSON.stringify(briefingRequest.current?.payload) !== JSON.stringify(payload)) {
-      briefingRequest.current = { id: crypto.randomUUID(), payload };
-    }
-    try {
-      const { id } = await api("/api/automations/briefing", { data: { ...payload, id: briefingRequest.current.id } });
-      briefingRequest.current = null;
-      showAutomation(id);
-    } catch (error) {
-      setNotice(error.message);
-    } finally {
-      setBriefingBusy(false);
+  function showCapabilities() {
+    setAutomationOpen(false);
+    setCapabilitiesOpen(true);
+    setNavOpen(false);
+    setNotice(null);
+  }
+
+  function closeArtifact() {
+    setArtifactId(null);
+    const url = new URL(location.href);
+    if (url.searchParams.has("artifact")) {
+      url.searchParams.delete("artifact");
+      history.replaceState(null, "", url);
     }
   }
 
@@ -545,26 +578,26 @@ export default function Workbench() {
 
   const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)}
     busy={sending || Boolean(activeRun) || Boolean(activeId && !current)} model={model} onModel={setModel}
-    onDraft={setDraft} onSend={send} onStop={stop} onBriefing={queueBriefing} briefingBusy={briefingBusy}
-    briefingLabel={automationCopy[locale].makeBriefing} copy={copy} />;
+    onDraft={setDraft} onSend={send} onStop={stop} copy={copy} skills={capabilities?.skills ?? []}
+    skillVersionId={skillVersionId} onSkill={setSkillVersionId} skillCopy={skillCopy} />;
 
   return (
     <div className="workbench">
-      <Sidebar chats={chats} activeId={automationOpen ? null : activeId} automation={automationOpen} open={navOpen} onClose={() => setNavOpen(false)}
-        onNew={startNew} onSearch={() => setSearchOpen(true)} onSelect={selectChat} onAutomation={() => showAutomation()} locale={locale} copy={copy}
+      <Sidebar chats={chats} activeId={automationOpen || capabilitiesOpen ? null : activeId} automation={automationOpen} capabilities={capabilitiesOpen} open={navOpen} onClose={() => setNavOpen(false)}
+        onNew={startNew} onSearch={() => setSearchOpen(true)} onSelect={selectChat} onAutomation={() => showAutomation()} onCapabilities={showCapabilities} locale={locale} copy={copy}
         importPreview={hasPreview ? importPreview : null} importing={importing} />
       <main className="main-panel">
         <header className="topbar">
           <button type="button" className="icon-button open-nav" aria-label={copy.openNavigation} aria-expanded={navOpen} onClick={() => setNavOpen(true)}><Menu size={21} /></button>
-          <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{automationOpen ? automationCopy[locale].title : current?.title ?? copy.newTaskTitle}</strong></div>
+          <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{automationOpen ? automationCopy[locale].title : capabilitiesOpen ? skillCopy.title : current?.title ?? copy.newTaskTitle}</strong></div>
           <button type="button" className="icon-button" aria-label={copy.files} title={copy.files} onClick={() => setFilesOpen(true)}><FolderOpen size={18} /></button>
           <LanguageToggle copy={copy} onToggle={toggleLanguage} />
           <button type="button" className="icon-button" aria-label={copy.signOut} title={copy.signOut} onClick={signOut}><LogOut size={18} /></button>
         </header>
-        {notice && <p role="status" className="storage-notice">{statusLabel(copy, notice)}</p>}
-        {automationOpen ? (
-          <AutomationPanel key={highlightRun || "automation"} api={api} locale={locale} models={models}
-            highlight={highlightRun} markdownComponents={markdownComponents} />
+        {notice && <p role="status" className="storage-notice">{notice === "capabilityError" ? skillCopy.capabilityError : skillCopy.errors[notice] || statusLabel(copy, notice)}</p>}
+        {capabilitiesOpen ? <Capabilities api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
+          <AutomationPanel api={api} locale={locale} models={models}
+            markdownComponents={markdownComponents} capabilities={capabilities} />
         ) : current ? (
           <div className="chat-view">
             <div className="messages" aria-label={copy.chatContent}>
@@ -572,15 +605,17 @@ export default function Workbench() {
                 {current.runs.map((run) => (
                   <div className="chat-turn" key={run.id}>
                     <div className="user-turn"><p>{run.prompt}</p></div>
-                    {(run.answer || activeStatuses.includes(run.status)) && (
+                    {(run.answer || run.artifacts?.length > 0 || activeStatuses.includes(run.status)) && (
                       <div className="assistant-turn">
                         <span className="assistant-mark"><Sparkles size={16} strokeWidth={1.8} /></span>
-                        <div className="assistant-content">{run.answer
-                          ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{run.answer}</ReactMarkdown>
-                          : <span className="generating-label" role="status">{copy.generating}</span>}</div>
+                        <div className="assistant-content">
+                          {run.answer && <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{run.answer}</ReactMarkdown>}
+                          {!run.answer && activeStatuses.includes(run.status) && <span className="generating-label" role="status">{copy.generating}</span>}
+                          {run.artifacts?.length > 0 && <ArtifactCards artifacts={run.artifacts} locale={locale} onPreview={setArtifactId} />}
+                        </div>
                       </div>
                     )}
-                    {run.error && <p className="chat-notice" role="status">{statusLabel(copy, run.error)}</p>}
+                    {run.error && <p className="chat-notice" role="status">{skillCopy.errors[run.error] || statusLabel(copy, run.error)}</p>}
                   </div>
                 ))}
                 <div ref={bottomRef} />
@@ -615,6 +650,8 @@ export default function Workbench() {
       </main>
       {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} onSelect={selectChat} locale={locale} copy={copy} />}
       {filesOpen && <FilesDialog copy={copy} onClose={() => setFilesOpen(false)} />}
+      {artifactId && <ArtifactDialog key={artifactId} id={artifactId} locale={locale} api={api}
+        onClose={closeArtifact} markdownComponents={markdownComponents} />}
     </div>
   );
 }

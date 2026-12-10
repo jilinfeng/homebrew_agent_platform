@@ -1,5 +1,6 @@
 import { cancelRun, chatHistory, importPreviewChat, recentChats, RequestError, uuid } from "../../../../src/p1/chats.js";
 import { listFiles, readWorkspaceFile, writeWorkspaceFile } from "../../../../src/p1/files.js";
+import { artifactResponse, getArtifact } from "../../../../src/p1/artifacts.js";
 import { json, requestJson, streamEvents, workbenchHandler } from "../../../../src/p1/http.js";
 
 export const runtime = "nodejs";
@@ -16,6 +17,15 @@ export const GET = workbenchHandler(async (request, workspaceId, { parts }) => {
   }
   if (resource === "runs" && parts.length === 3 && uuid.test(id) && action === "events") {
     return streamEvents(request, workspaceId, id);
+  }
+  if (resource === "artifacts" && uuid.test(id || "")) {
+    if (parts.length === 2) {
+      const { id: artifactId, name, format, size } = await getArtifact(workspaceId, id);
+      return json({ id: artifactId, name, format, size });
+    }
+    if (parts.length === 3 && ["preview", "download"].includes(action)) {
+      return artifactResponse(await getArtifact(workspaceId, id), action);
+    }
   }
   if (resource === "files" && parts.length === 1) {
     const name = new URL(request.url).searchParams.get("name");

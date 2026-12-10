@@ -1,9 +1,11 @@
 import { database } from "../p1/database.js";
-import { uuid } from "../p1/chats.js";
+import { RequestError, uuid } from "../p1/chats.js";
 import { automationBoss, runQueue, triggerQueue } from "./queue.js";
 import { dispatchCronTasks, dispatchScheduledTask, skipOverdueOneTimeTasks } from "./tasks.js";
 import { crossedCronMinute } from "./cron.js";
 import { BriefingError, draftBriefing } from "./briefing.js";
+import { runCapabilities } from "../p3/run-capabilities.js";
+import { draftScript, ScriptError } from "../p3/scripts.js";
 import { publishReport, reportDigest } from "./reports.js";
 
 const active = ["queued", "running", "publishing"];
@@ -36,11 +38,12 @@ async function withRunLock(id, operation) {
   }
 }
 
-function finish(client, id, status, error = null) {
+function finish(client, id, status, error = null, scriptExitCode = null) {
   return client.query(`
-    UPDATE p2_runs SET status = $2, error = $3, finished_at = clock_timestamp()
+    UPDATE p2_runs SET status = $2, error = $3, finished_at = clock_timestamp(),
+      script_exit_code = coalesce($4, script_exit_code)
     WHERE id = $1 AND status IN ('queued', 'running', 'publishing')
-  `, [id, status, error]);
+  `, [id, status, error, scriptExitCode]);
 }
 
 async function generate(client, run, signal) {
@@ -59,11 +62,19 @@ async function generate(client, run, signal) {
   }, 500);
   let report;
   let failure;
+  let scriptExitCode;
   try {
-    report = await draftBriefing(run, controller);
+    if (run.script_id) {
+      report = await draftScript(run, controller.signal);
+    } else {
+      const capabilities = await runCapabilities(run.workspace_id, run.topic, run.skill_version_id);
+      controller.signal.throwIfAborted();
+      report = await draftBriefing(run, controller, capabilities);
+    }
   } catch (error) {
-    failure = error instanceof BriefingError ? error.message : "unavailable";
-    if (!controller.signal.aborted) console.error("Briefing model run ended", run.id, error.code || failure);
+    if (error instanceof ScriptError) scriptExitCode = error.exitCode;
+    failure = error instanceof BriefingError || error instanceof ScriptError || error instanceof RequestError ? error.message : "unavailable";
+    if (!controller.signal.aborted) console.error("Automation run ended", run.id, error.code || failure);
   } finally {
     clearInterval(timer);
     clearTimeout(timeout);
@@ -76,15 +87,15 @@ async function generate(client, run, signal) {
   if (reason) {
     const { rows: [state] } = await client.query("SELECT cancel_requested FROM p2_runs WHERE id = $1", [run.id]);
     const cancelled = reason === "stopped" || state?.cancel_requested;
-    await finish(client, run.id, cancelled ? "cancelled" : "failed", cancelled ? "stopped" : reason);
+    await finish(client, run.id, cancelled ? "cancelled" : "failed", cancelled ? "stopped" : reason, scriptExitCode);
     return null;
   }
 
-  const { markdown, sources } = report;
+  const { markdown, sources, exitCode = null } = report;
   const { rows: [ready] } = await client.query(`
-    UPDATE p2_runs SET status = 'publishing', report = $2, sources = $3, report_sha256 = $4
+    UPDATE p2_runs SET status = 'publishing', report = $2, sources = $3, report_sha256 = $4, script_exit_code = $5
     WHERE id = $1 AND status = 'running' AND NOT cancel_requested RETURNING *
-  `, [run.id, markdown, JSON.stringify(sources), reportDigest(markdown)]);
+  `, [run.id, markdown, JSON.stringify(sources), reportDigest(markdown), exitCode]);
   if (!ready) await finish(client, run.id, "cancelled", "stopped");
   return ready;
 }

@@ -1,0 +1,72 @@
+x-sandbox: &sandbox
+  image: ${P3_RUNNER_IMAGE:-agent-workbench-sandbox:p3}
+  pull_policy: never
+  read_only: true
+  user: "1000:1000"
+  network_mode: none
+  cap_drop: [ALL]
+  pids_limit: 64
+  mem_limit: 256m
+  cpus: "1.0"
+  logging:
+    driver: none
+  volumes:
+    - type: bind
+      source: ${P3_RUN_INPUT:?Set the isolated per-run input directory}
+      target: /input
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${P3_RUN_OUTSIDE:-/dev/null}
+      target: /outside
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  sandbox:
+    <<: *sandbox
+    security_opt:
+      - no-new-privileges:true
+      - apparmor=bwrap
+      - seccomp=${P3_SECCOMP:?Set the path to the Bubblewrap seccomp profile}
+    entrypoint:
+      - /usr/bin/bwrap
+      - --unshare-user
+      - --unshare-pid
+      - --clearenv
+      - --die-with-parent
+      - --new-session
+      - --ro-bind
+      - /usr
+      - /usr
+      - --ro-bind
+      - /bin
+      - /bin
+      - --ro-bind
+      - /lib
+      - /lib
+      - --ro-bind
+      - /lib64
+      - /lib64
+      - --dev
+      - /dev
+      - --tmpfs
+      - /tmp
+      - --ro-bind
+      - /input
+      - /input
+      - --ro-bind
+      - /opt/workbench
+      - /opt/workbench
+      - --
+      - /usr/local/bin/node
+    command: ["/opt/workbench/text-summary.mjs"]
+  baseline:
+    <<: *sandbox
+    profiles: [benchmark]
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: ["/usr/local/bin/node"]
+    command: ["/opt/workbench/text-summary.mjs"]

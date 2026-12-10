@@ -9,7 +9,7 @@ COPY app ./app
 COPY src ./src
 COPY next.config.mjs ./
 ENV NEXT_TELEMETRY_DISABLED=1
-RUN npm run build:web && install -d -o node -g node -m 0700 /app/.p1-data
+RUN npm run build:web && install -d -o node -g node -m 0700 /app/.p1-data /app/.p1-artifacts
 ENV NODE_ENV=production P1_DATA_DIR=/app/.p1-data
 USER node
 EXPOSE 3000
@@ -18,7 +18,7 @@ ENTRYPOINT ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "0
 FROM dependencies AS workbench-worker
 COPY src ./src
 COPY skills ./skills
-RUN install -d -o node -g node -m 0700 /app/.p1-data
+RUN install -d -o node -g node -m 0700 /app/.p1-data /app/.p1-artifacts
 ENV NODE_ENV=production P1_DATA_DIR=/app/.p1-data
 USER node
 ENTRYPOINT ["node", "src/p1/run-worker.js"]
