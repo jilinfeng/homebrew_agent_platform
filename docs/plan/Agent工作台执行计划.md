@@ -43,7 +43,7 @@
 | 跨会话长期记忆 | 用 PostgreSQL 存用户偏好和项目事实，支持查看、编辑、删除和按范围检索。记录来源、更新时间与可见范围。 | `pi-memory` `0.4.2` 加 qmd 可用于可信单用户的 Markdown 记忆试验。工作台的记忆采用请求级隔离，先用数据库范围过滤和关键词检索，验收中文偏好召回后再评估语义检索。 [pi-memory](https://github.com/jayzeng/pi-memory) · [qmd](https://github.com/tobi/qmd) |
 | 自动化与持久队列 | 用同一个 PostgreSQL 和 `pg-boss` 支持一次性、Cron、立即执行、暂停、运行记录和受控重试。 | `agents-cron` `0.18.2` 适合个人实例，它以系统 Cron、文件登记和独立 headless 会话工作。工作台使用数据库管理任务及运行状态。 [pg-boss 调度](https://pgboss.io/api/scheduling) · [agents-cron](https://github.com/fookhsu/agents-cron) |
 | 本地文件与脚本沙箱 | 脚本使用 Bubblewrap（`bwrap`）+ systemd/cgroup v2。Pi Worker 为每次执行启动独立的受限进程，并通过 systemd 单元限制 CPU、内存、进程数和运行时长。 | 沙箱仅挂载只读运行依赖、任务输入和可写输出，默认断网。模型调用和 DeepSeek 搜索由 Pi Worker 发起。本地文件工具继续限制在授权工作区。 [Bubblewrap](https://github.com/containers/bubblewrap) · [systemd 资源控制](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html) |
-| 响应式 Web、登录和运行流 | Next.js、AI SDK UI、Better Auth，同源 API 和 SSE。电脑和手机共用界面，浏览器重连后可按运行 ID 恢复展示。 | Pi 官方仓库的 P2 明确是将被替换的原型。社区 PI WEB 可作交互参考。工作台保有自己的会话、审批和自动化接口。 [AI SDK 流协议](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol) · [Better Auth](https://www.better-auth.com/docs/integrations/next) · [P2](https://github.com/earendil-works/pi/blob/main/apps/p2/README.md) · [PI WEB](https://pi-web.dev/) |
+| 响应式 Web、登录和运行流 | Next.js、Better Auth、同源 API 和 SSE。电脑和手机共用界面，浏览器用 EventSource 按运行 ID 和事件序号接续回复。 | 工作台保有自己的会话、审批和自动化接口。 [Better Auth](https://www.better-auth.com/docs/integrations/next) |
 
 # 运行与数据设计
 
@@ -51,7 +51,7 @@
 
 项目使用 GitHub 和 Gitflow。当前 `origin` 指向公开的 `jilinfeng/homebrew_agent_platform`。首次推送前确认仓库可见性，并根据可见性检查待推送分支及历史中的部署地址和环境配置。日常开发从 `develop` 拉出 `feature/*` 并通过 PR 合回，发布从 `develop` 拉出 `release/*`，验收后合入 `main` 并打版本标签，再同步回 `develop`。线上修复从 `main` 拉出 `hotfix/*`，修复后合回两个长期分支。GitHub Actions 验证 PR、构建镜像并从生产版本标签发布镜像。部署机由 Compose 按版本拉取和更新。 [Gitflow 与发布流程](../working/gitflow-and-deploy.md)
 
-交互请求先创建运行 ID，再由 Worker 获取会话执行权。每个 Pi 会话同一时刻只有一个写入者。Worker 将文本增量、工具状态、审批和完成信号转换为应用事件，按序号存储或回放。Pi 的 `agent_settled` 表示自动处理已结束，再结合最终响应和错误状态确定成功、失败或取消。断开网页连接可以继续运行，重连时从最后的事件序号补齐。 [Pi 事件](https://docs.pi.dev/latest/extensions) · [AI SDK 流协议](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol)
+交互请求先创建运行 ID，再由 Worker 获取会话执行权。每个 Pi 会话同一时刻只有一个写入者。P1 将文本增量和运行状态按序号持久化，后续接入工具进度和审批事件。Worker 等待 Pi 本轮处理完成，再结合最终响应和错误状态确定成功、失败或取消。断开网页连接后 Worker 继续运行，浏览器重连时从最后的事件序号补齐。 [Pi 事件](https://docs.pi.dev/latest/extensions)
 
 数据最小集合包括租户成员、工作区、会话索引、记忆、自动化定义、运行、运行事件和审批记录。Pi JSONL 按工作区保存在服务端目录，通过会话 ID 间接定位。数据库同时保存 `tenant_id` 和 `workspace_id`，由登录身份和服务端成员关系确定实际范围。数据库和 JSONL 随同工作区一起备份，验收时做一次恢复演练。
 
@@ -61,7 +61,7 @@
 
 # 分期执行与验收
 
-P0 的最小 Worker、两个云模型、联网工具和 x86 部署条件已通过验收。接下来按阶段打通工作台聊天和每日简报，再扩充能力和发布。 [分阶段执行清单](分阶段执行清单.md) · [P0 验收记录](../working/p0-validation.md)
+P0 的 Worker 和 x86 部署条件及 P1 的工作台聊天链路已通过功能验收。下一阶段打通后台运行和每日简报，再扩充能力和发布。 [分阶段执行清单](分阶段执行清单.md) · [P0 验收记录](../working/p0-validation.md) · [P1 验收记录](../working/p1-validation.md)
 
 | 阶段 | 交付物 | 验收门槛 |
 | --- | --- | --- |

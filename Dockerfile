@@ -15,6 +15,13 @@ USER node
 EXPOSE 3000
 ENTRYPOINT ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "0.0.0.0"]
 
+FROM dependencies AS workbench-worker
+COPY src ./src
+RUN install -d -o node -g node -m 0700 /app/.p1-data
+ENV NODE_ENV=production P1_DATA_DIR=/app/.p1-data
+USER node
+ENTRYPOINT ["node", "src/p1/run-worker.js"]
+
 FROM dependencies AS pi-worker
 COPY src ./src
 

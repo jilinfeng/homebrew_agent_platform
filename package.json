@@ -19,8 +19,10 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.9.0",
+    "better-auth": "1.7.30",
     "lucide-react": "1.89.0",
     "next": "16.5.1",
+    "pg": "8.23.1",
     "pi-web-access": "0.48.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
