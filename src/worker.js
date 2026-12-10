@@ -55,7 +55,10 @@ export function modelProfile(name, env = process.env) {
   throw new Error("Model must be qwen, deepseek, or glm");
 }
 
-export async function createWorker({ profile, runDir, tools = [], extensionFactories = [], extensionTools = [], observeRequest }) {
+export async function createWorker({
+  profile, runDir, tools = [], extensionFactories = [], extensionTools = [], observeRequest,
+  systemPrompt = "You are a smoke-test assistant. Follow the user's exact tool and response instructions.",
+}) {
   if (!profile.apiKey) {
     throw new Error(`Missing ${profile.keyName}`);
   }
@@ -110,7 +113,7 @@ export async function createWorker({ profile, runDir, tools = [], extensionFacto
     noContextFiles: true,
     noPromptTemplates: true,
     noThemes: true,
-    systemPrompt: "You are a smoke-test assistant. Follow the user's exact tool and response instructions.",
+    systemPrompt,
     extensionFactories: [...extensionFactories, ...(observeRequest ? [(pi) => {
       pi.on("before_provider_request", ({ payload }) => {
         const messages = Array.isArray(payload?.messages) ? payload.messages : [];

@@ -22,5 +22,6 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
-      - run: docker compose --profile smoke config --quiet
+      - run: npm run build:web
+      - run: docker compose --profile smoke --profile web config --quiet
       - run: docker compose --profile smoke build pi-worker

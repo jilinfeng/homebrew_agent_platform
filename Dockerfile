@@ -1,8 +1,21 @@
-FROM node:22.22.0-bookworm-slim
+FROM node:22.22.0-bookworm-slim AS dependencies
 
 WORKDIR /app
 COPY .npmrc package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+FROM dependencies AS web
+COPY app ./app
+COPY src ./src
+COPY next.config.mjs ./
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN npm run build:web && install -d -o node -g node -m 0700 /app/.p1-data
+ENV NODE_ENV=production P1_DATA_DIR=/app/.p1-data
+USER node
+EXPOSE 3000
+ENTRYPOINT ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "0.0.0.0"]
+
+FROM dependencies AS pi-worker
 COPY src ./src
 
 ENV P0_OUTPUT_DIR=/app/.p0-runs
