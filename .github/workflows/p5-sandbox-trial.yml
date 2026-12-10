@@ -61,6 +61,7 @@ jobs:
             exit "$result"
           }
           trap cleanup EXIT
+          mkdir "$stage/spool"
           cp -R sandbox "$stage/bundle"
           sudo chown -R 1000:1000 "$stage"
           session=(sudo -H -u "$P5_SANDBOX_TEST_USER" env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus P3_RUNNER_IMAGE=p5-native-sandbox:trial)
