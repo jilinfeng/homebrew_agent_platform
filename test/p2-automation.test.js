@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { automationBoss } from "../src/p2/queue.js";
+import { cronOccurrence, crossedCronMinute } from "../src/p2/cron.js";
 import { publishReport, reportDigest } from "../src/p2/reports.js";
 
 test("a daily schedule at 09:00 Shanghai resolves to 01:00 UTC", () => {
@@ -12,6 +13,22 @@ test("a daily schedule at 09:00 Shanghai resolves to 01:00 UTC", () => {
     tz: "Asia/Shanghai", from: new Date("2026-12-10T01:01:00Z"), count: 1,
   });
   assert.equal(next.toISOString(), "2026-12-11T01:00:00.000Z");
+});
+
+test("Cron queues only an observed minute and only once per active task", () => {
+  const boundary = Date.parse("2026-12-10T01:00:00.000Z");
+  const before = new Date(boundary - 350);
+  const after = new Date(boundary + 650);
+  assert.equal(crossedCronMinute(undefined, after), false);
+  assert.equal(crossedCronMinute(before, new Date(boundary + 12000)), false);
+  assert.equal(crossedCronMinute(after, new Date(boundary + 1600)), false);
+  assert.equal(crossedCronMinute(before, after), true);
+
+  const boss = automationBoss();
+  const task = { cron: "0 9 * * *", timezone: "Asia/Shanghai", cron_after: before };
+  assert.equal(cronOccurrence(boss, task, before, after).getTime(), boundary);
+  assert.equal(cronOccurrence(boss, { ...task, cron_after: new Date(boundary) }, before, after), null);
+  assert.equal(cronOccurrence(boss, { ...task, cron_after: new Date(boundary + 1) }, before, after), null);
 });
 
 test("briefing redelivery preserves one immutable Markdown artifact per run", async (t) => {

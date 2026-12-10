@@ -95,6 +95,7 @@ export default function AutomationPanel({ api, locale, models, highlight, markdo
   const inFlight = useRef(false);
   const [version, setVersion] = useState(0);
   const formRequest = useRef(null);
+  const pendingRuns = useRef(new Map());
 
   useEffect(() => {
     const controller = new AbortController();
@@ -141,6 +142,24 @@ export default function AutomationPanel({ api, locale, models, highlight, markdo
     });
   }
 
+  function runTask(taskId) {
+    if (inFlight.current) return;
+    const storageKey = `agent-workbench:manual-run:${taskId}`;
+    let id = pendingRuns.current.get(taskId);
+    if (!id) {
+      try { id = sessionStorage.getItem(storageKey); } catch {}
+      if (!id || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) id = crypto.randomUUID();
+      pendingRuns.current.set(taskId, id);
+      try { sessionStorage.setItem(storageKey, id); } catch {}
+    }
+    return update(`${endpoint}/tasks/${taskId}/run`, { id }, (result) => {
+      if (result?.id !== id) throw new Error("unavailable");
+      pendingRuns.current.delete(taskId);
+      try { sessionStorage.removeItem(storageKey); } catch {}
+      setSection("runs");
+    });
+  }
+
   return (
     <div className="automation-view">
       <section className="automation-content" aria-labelledby="automation-title">
@@ -175,7 +194,7 @@ export default function AutomationPanel({ api, locale, models, highlight, markdo
                     </button>
                   )}
                   <button type="button" className="automation-button" disabled={busy}
-                    onClick={() => update(`${endpoint}/tasks/${task.id}/run`, { id: crypto.randomUUID() }, () => setSection("runs"))}>
+                    onClick={() => runTask(task.id)}>
                     {copy.run}
                   </button>
                 </div>

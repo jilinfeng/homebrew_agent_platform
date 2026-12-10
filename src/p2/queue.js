@@ -13,10 +13,9 @@ export function automationBoss({ migrate = false, worker = false } = {}) {
     ...queueConnection(database()),
     schema: "pgboss",
     migrate,
-    schedule: worker,
+    schedule: false,
     supervise: worker,
     superviseIntervalSeconds: 10,
-    cronMonitorIntervalSeconds: 5,
   });
   boss.on("error", (error) => console.error("Automation queue error", error.code || error.name));
   return boss;
@@ -39,6 +38,10 @@ export async function migrateAutomationQueue() {
     await boss.createQueue(runQueue, {
       retryLimit: 3, retryDelay: 3, expireInSeconds: 240, heartbeatSeconds: 20,
     });
+    // Remove schedules from older releases that used pg-boss's one-minute catch-up window.
+    for (const { key } of await boss.getSchedules(triggerQueue)) {
+      await boss.unschedule(triggerQueue, key);
+    }
   } finally {
     await boss.stop();
   }

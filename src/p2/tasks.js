@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { database, transaction } from "../p1/database.js";
 import { models, RequestError, uuid } from "../p1/chats.js";
 import { automationQueue, queueConnection, runQueue, triggerQueue } from "./queue.js";
+import { cronOccurrence } from "./cron.js";
 
 const maxDelayMs = 90000;
 const taskColumns = "id, title, topic, model, kind, timezone, fire_at, cron, status, created_at";
@@ -58,17 +59,11 @@ async function parseTask(input, queue) {
   return { id, title, topic, model, kind, timezone, fireAt, cron };
 }
 
-async function scheduleTask(queue, connection, task) {
-  const options = queueConnection(connection);
-  const data = { taskId: task.id, revision: task.revision };
-  if (task.kind === "cron") {
-    await queue.schedule(triggerQueue, task.cron, data, {
-      ...options, key: task.id, tz: task.timezone, missed: "skip",
-    });
-  } else if (task.kind === "once") {
-    const delivery = await queue.send(triggerQueue, data, { ...options, startAfter: task.fire_at });
-    if (!delivery) throw new Error("Could not enqueue a one-time trigger");
-  }
+async function scheduleOneTimeTask(queue, connection, task) {
+  const delivery = await queue.send(triggerQueue, { taskId: task.id, revision: task.revision }, {
+    ...queueConnection(connection), startAfter: task.fire_at,
+  });
+  if (!delivery) throw new Error("Could not enqueue a one-time trigger");
 }
 
 async function lockedTask(client, workspaceId, taskId) {
@@ -94,8 +89,8 @@ export async function createTask(workspaceId, input) {
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
       ON CONFLICT (id) DO NOTHING RETURNING *
     `, [draft.id, workspaceId, draft.title, draft.topic, draft.model, draft.kind, draft.timezone, draft.fireAt, draft.cron]);
-    if (task) await scheduleTask(queue, client, task);
-    else await lockedTask(client, workspaceId, draft.id);
+    if (!task) await lockedTask(client, workspaceId, draft.id);
+    else if (task.kind === "once") await scheduleOneTimeTask(queue, client, task);
     return { id: draft.id };
   });
 }
@@ -165,13 +160,13 @@ export async function setTaskPaused(workspaceId, taskId, paused) {
     if (task.status === "finished" || task.kind === "manual") throw new RequestError("invalidTask", 409);
     const missed = !paused && task.kind === "once" && task.fire_at.getTime() <= Date.now();
     const { rows: [updated] } = await client.query(`
-      UPDATE p2_tasks SET status = $2, revision = revision + 1 WHERE id = $1 RETURNING *
+      UPDATE p2_tasks SET status = $2, revision = revision + 1, cron_after = clock_timestamp()
+      WHERE id = $1 RETURNING *
     `, [taskId, missed ? "finished" : status]);
-    if (task.kind === "cron" && paused) await queue.unschedule(triggerQueue, taskId, queueConnection(client));
     if (missed) {
       await insertRun(queue, client, taskRun(task, { id: randomUUID(), source: "once", scheduledFor: task.fire_at, status: "skipped" }));
-    } else if (!paused) {
-      await scheduleTask(queue, client, updated);
+    } else if (!paused && task.kind === "once") {
+      await scheduleOneTimeTask(queue, client, updated);
     }
     return { status: updated.status };
   });
@@ -180,13 +175,28 @@ export async function setTaskPaused(workspaceId, taskId, paused) {
 export async function dispatchScheduledTask(queue, job) {
   await transaction(database(), async (client) => {
     const { rows: [task] } = await client.query("SELECT * FROM p2_tasks WHERE id = $1 FOR UPDATE", [job.data.taskId]);
-    if (!task || task.status !== "active" || task.revision !== job.data.revision) return;
-    const scheduledFor = task.fire_at ?? job.createdOn;
+    if (task?.kind !== "once" || task.status !== "active" || task.revision !== job.data.revision) return;
+    const scheduledFor = task.fire_at;
     const skipped = Date.now() - scheduledFor.getTime() > maxDelayMs;
     await insertRun(queue, client, taskRun(task, {
-      id: job.id, source: task.kind, scheduledFor, status: skipped ? "skipped" : "queued",
+      id: job.id, source: "once", scheduledFor, status: skipped ? "skipped" : "queued",
     }));
-    if (task.kind === "once") await client.query("UPDATE p2_tasks SET status = 'finished' WHERE id = $1", [task.id]);
+    await client.query("UPDATE p2_tasks SET status = 'finished' WHERE id = $1", [task.id]);
+  });
+}
+
+export async function dispatchCronTasks(queue, observedAt, now) {
+  await transaction(database(), async (client) => {
+    const { rows } = await client.query(`
+      SELECT * FROM p2_tasks WHERE kind = 'cron' AND status = 'active' AND cron_after < $1
+      ORDER BY id FOR UPDATE
+    `, [now]);
+    for (const task of rows) {
+      const scheduledFor = cronOccurrence(queue, task, observedAt, now);
+      if (!scheduledFor) continue;
+      await insertRun(queue, client, taskRun(task, { id: randomUUID(), source: "cron", scheduledFor }));
+      await client.query("UPDATE p2_tasks SET cron_after = $2 WHERE id = $1", [task.id, scheduledFor]);
+    }
   });
 }
 

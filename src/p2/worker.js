@@ -1,7 +1,8 @@
 import { database } from "../p1/database.js";
 import { uuid } from "../p1/chats.js";
 import { automationBoss, runQueue, triggerQueue } from "./queue.js";
-import { dispatchScheduledTask, skipOverdueOneTimeTasks } from "./tasks.js";
+import { dispatchCronTasks, dispatchScheduledTask, skipOverdueOneTimeTasks } from "./tasks.js";
+import { crossedCronMinute } from "./cron.js";
 import { BriefingError, draftBriefing } from "./briefing.js";
 import { publishReport, reportDigest } from "./reports.js";
 
@@ -136,8 +137,10 @@ export async function startAutomationWorker(signal) {
   const boss = automationBoss({ worker: true });
   await boss.start();
   let reconcileCycle;
+  let cronPoll;
+  let lastObservation;
   try {
-    await boss.work(triggerQueue, { includeMetadata: true, pollingIntervalSeconds: 1 }, async ([job]) => {
+    await boss.work(triggerQueue, { pollingIntervalSeconds: 1 }, async ([job]) => {
       if (!job || !uuid.test(job.data?.taskId) || !Number.isInteger(job.data?.revision)) return;
       await dispatchScheduledTask(boss, job);
     });
@@ -145,6 +148,22 @@ export async function startAutomationWorker(signal) {
       if (!job || !uuid.test(job.data?.runId)) return;
       await processRun(job.data.runId, AbortSignal.any([signal, job.signal]));
     });
+    const { rows: [{ now }] } = await database().query("SELECT clock_timestamp() AS now");
+    lastObservation = now;
+    const cronTimer = setInterval(() => {
+      if (signal.aborted || cronPoll) return;
+      cronPoll = (async () => {
+        const { rows: [{ now }] } = await database().query("SELECT clock_timestamp() AS now");
+        const previous = lastObservation;
+        lastObservation = now;
+        if (!signal.aborted && crossedCronMinute(previous, now)) {
+          await dispatchCronTasks(boss, previous, now);
+        }
+      })().catch((error) => {
+        lastObservation = undefined;
+        console.error("Automation Cron error", error.code || error.name);
+      }).finally(() => { cronPoll = undefined; });
+    }, 1000);
     const timer = setInterval(() => {
       if (signal.aborted || reconcileCycle) return;
       reconcileCycle = reconcile(boss, signal)
@@ -152,7 +171,9 @@ export async function startAutomationWorker(signal) {
         .finally(() => { reconcileCycle = undefined; });
     }, 15000);
     return async () => {
+      clearInterval(cronTimer);
       clearInterval(timer);
+      await cronPoll;
       await boss.stop({ timeout: 6000 });
       await reconcileCycle;
     };
