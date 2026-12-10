@@ -25,12 +25,19 @@ jobs:
           test "$(uname -m)" = x86_64
           test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends apparmor bubblewrap
-          sudo test -f /etc/apparmor.d/bwrap
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          sudo apt-get install -y --no-install-recommends apparmor apparmor-profiles bubblewrap
+          if ! sudo grep -Eq '^bwrap \(' /sys/kernel/security/apparmor/profiles; then
+            profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            test -r "$profile"
+            # Use the vendor profile's rules with the name expected by the Compose service.
+            sed -E -e 's@^profile (bwrap_userns|bwrap)[[:space:]]+/usr/bin/bwrap[[:space:]]+@profile bwrap @' \
+              -e 's/\bbwrap_userns\b/bwrap/g' "$profile" > "$RUNNER_TEMP/bwrap-p5"
+            grep -Eq '^profile bwrap ' "$RUNNER_TEMP/bwrap-p5"
+            sudo apparmor_parser -r "$RUNNER_TEMP/bwrap-p5"
+          fi
           sudo grep -Eq '^bwrap \(' /sys/kernel/security/apparmor/profiles
           test -f /sys/fs/cgroup/cgroup.controllers
-          sandbox_user="$(getent passwd 1000 | cut -d: -f1)"
+          sandbox_user="$(getent passwd 1000 | cut -d: -f1 || true)"
           if [[ -z "$sandbox_user" ]]; then
             sudo useradd -m -u 1000 -s /bin/bash p5sandbox
             sandbox_user=p5sandbox
