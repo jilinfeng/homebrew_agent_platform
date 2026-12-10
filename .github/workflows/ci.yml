@@ -31,3 +31,24 @@ jobs:
           P3_SANDBOX_HOST_SPOOL: /tmp/workbench-sandbox
         run: docker compose -f compose.yaml -f compose.artifacts.yaml -f compose.release.yaml -f compose.sandbox.yaml --profile smoke --profile web config --quiet
       - run: docker compose --profile smoke build pi-worker
+
+  verify-p5-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      POSTGRES_PASSWORD: p5-ci-build-only
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: test "$(uname -m)" = x86_64
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: NEXT_TELEMETRY_DISABLED=1 npm run build:web
+      - name: Restore P4 and P5 snapshots and verify tenant isolation
+        run: bash scripts/verify-p5-upgrade.sh v0.1.1
+      - name: Build P5 Web and Worker images
+        run: docker compose --profile web build web migrate
