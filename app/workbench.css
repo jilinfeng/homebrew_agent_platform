@@ -161,3 +161,19 @@ button svg { flex: 0 0 auto; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; }
 }
+
+.sign-in { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--paper); }
+.sign-in-language { position: absolute; top: 18px; right: 18px; }
+.sign-in-form { display: grid; gap: 15px; width: min(100%, 360px); padding: 28px; background: #fff; border: 1px solid var(--line); border-radius: 18px; }
+.sign-in-form h1 { margin: 0 0 7px; font-size: 24px; }
+.sign-in-form label { display: grid; gap: 5px; font-size: 14px; }
+.sign-in-form input { min-height: 42px; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 9px; font: inherit; background: var(--paper); }
+.sign-in-form .new-task { justify-content: center; margin: 3px 0 0; }
+.model-chip select { border: 0; color: inherit; background: transparent; font: inherit; }
+.chat-turn { display: grid; gap: 18px; }
+.dialog-close { margin-left: auto; }
+.file-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 7px; font-size: 14px; }
+.file-picker input { min-width: 0; max-width: 100%; font: inherit; }
+.file-list { padding-left: 23px; overflow-wrap: anywhere; }
+.file-list li { padding: 5px 0; }
+.file-list a { color: var(--accent); }

@@ -1,20 +1,41 @@
-# P1 Agent工作台预览
+# P1 Agent工作台
 
-Agent工作台采用暖白和浅绿的家用界面。桌面端使用侧栏，窄屏使用抽屉。右上角可切换简体中文和英文。界面语言保存在当前浏览器，后续回复默认使用所选语言，已有消息保留原文。新建任务从空对话开始。快捷任务会填写草稿，可调整后再发送。最近会话按时间排序，可搜索标题或消息内容，并在同一个浏览器里刷新恢复。
-
-定时任务、专家与技能、资料库显示「待上线」。这些入口对应后续阶段。
-
-## 本机启动
-
-```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm run dev:web
-```
-
-默认访问 `http://127.0.0.1:3000`。对话由 Pi SDK 调用本地 Qwen，默认使用 `http://127.0.0.1:8000/v1`。运行时可用 `QWEN_BASE_URL`、`QWEN_MODEL` 和 `QWEN_API_KEY` 替换本地端点及模型配置。
+Agent工作台支持中英文切换、最近会话、按标题和消息内容搜索、模型切换及工作区文件。会话保存在服务端，可以在不同设备登录同一个账号后继续。界面语言保存在当前浏览器，新的回复默认使用所选语言。定时任务、专家与技能、资料库入口显示「待上线」。
 
 ## Compose 启动
 
-按项目已有的 `.env.example` 配置 Compose 后运行 `docker compose --profile web up --build web`。端口默认绑定到宿主机回环地址，可通过 `WEB_PORT` 修改。Docker Desktop 默认使用 `host.docker.internal` 访问本地 Qwen。
+复制 `.env.example` 为 `.env`，设置 PostgreSQL 密码、`BETTER_AUTH_SECRET` 和浏览器实际访问的 `BETTER_AUTH_URL`。用 `openssl rand -hex 32` 生成独立的登录密钥。Compose 默认只监听宿主机回环地址。跨设备访问时由 HTTPS 入口转发到 Web 容器，并将 `BETTER_AUTH_URL` 设置为浏览器所用的 HTTPS 地址。
 
-浏览器保存用于显示和搜索的消息，服务端把 Pi 的会话写入 `.p1-data/`，Compose 对应 `web-sessions` 卷。预览面向本机单用户，手机布局可在浏览器中预览。登录、跨设备历史、生产 Worker、模型切换和工作区文件授权继续按 P1 清单开发。
+```sh
+docker compose --profile web up --build -d
+```
+
+Compose 启动 PostgreSQL，由 `migrate` 应用 Better Auth 与业务迁移，然后启动 Next.js 和常驻 Pi Worker。用下列命令创建个人账号，密码从标准输入传递，至少 12 个字符。
+
+```sh
+read -rs 'account_password?账号密码：'
+printf '%s\n' "$account_password" | docker compose --profile web run --rm --no-deps -T \
+  migrate create-account owner@example.test
+unset account_password
+```
+
+上面的密码读取命令使用 zsh。登录后服务端为该账号建立独立租户和工作区。公开注册关闭。
+
+## 模型和文件
+
+| 模型或能力 | Worker 配置 |
+| --- | --- |
+| DeepSeek | `DEEPSEEK_API_KEY` |
+| GLM 中国区 Coding Plan | `ZAI_CODING_CN_API_KEY`，默认端点为 `https://open.bigmodel.cn/api/coding/paas/v4` |
+| Qwen | `QWEN_BASE_URL`、`QWEN_MODEL` 和可选的 `QWEN_API_KEY`。Docker Desktop 默认通过 `host.docker.internal:8000` 访问本机 Qwen。 |
+| Search 与 Fetch | 使用 Worker 的 DeepSeek 凭据，可由已配置的聊天模型调用。 |
+
+模型凭据通过 Worker 服务环境注入。项目的 `keys/` 目录排除在 Git 和 Docker 构建上下文之外。工作区工具只能访问当前账号的文件目录。右上角文件入口支持上传和下载 TXT、Markdown、CSV、JSON，单文件上限 64 KB。聊天可以列出、读取和写入这些工作区文件。文件名不支持目录。工作台校验文件名、实际目录、符号链接和硬链接，下载再次校验账号归属。
+
+在同一浏览器、同一地址升级旧预览时，登录后可选择「导入本机预览会话」。旧浏览器记录会保留，重复导入复用已导入的会话。导入的正文可以搜索，也可以作为后续对话上下文。
+
+## 会话与恢复
+
+PostgreSQL 保存租户、工作区、会话索引、运行及按运行 ID 和序号保存的事件。一次运行完成后，Worker 将 Pi JSONL 更新为该会话的恢复点。同一个会话同一时刻只允许一个排队或运行中的写入者。浏览器刷新、断线或关闭时，Worker 继续运行，重新打开会话可从服务端快照及 SSE 序号接续。如果 Worker 在生成中重启，该次运行标记为中断，原会话仍可从上一个完成的恢复点继续。
+
+`postgres-data` 保存数据库，`workspace-data` 保存 Pi JSONL 和工作区文件。升级与重启时保留两个卷。P0 一次性冒烟仍通过 `smoke` profile 执行。 [P0 Worker 冒烟验证](p0-worker.md)
