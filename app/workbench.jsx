@@ -8,6 +8,8 @@ import {
   Mail, Menu, MessageCircle, Plus, Search, Sparkles, Square, X,
 } from "lucide-react";
 import { brandName, defaultLocale, isLocale, translations } from "./i18n.js";
+import AutomationPanel from "./automations.jsx";
+import { automationCopy } from "./automation-copy.js";
 
 const localeKey = "agent-workbench:locale";
 const previewKey = "home-agent-workbench:v1";
@@ -17,7 +19,7 @@ const models = [
   ["glm", "GLM-5.3-Flash"],
   ["qwen", "Qwen"],
 ];
-const pendingIcons = [CalendarDays, Sparkles, LibraryBig];
+const pendingIcons = [Sparkles, LibraryBig];
 const starterIcons = [ListTodo, CalendarDays, Mail];
 
 function recentTime(value, locale, copy) {
@@ -29,7 +31,7 @@ function recentTime(value, locale, copy) {
   return new Intl.DateTimeFormat(locale, { month: "numeric", day: "numeric" }).format(date);
 }
 
-function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, importPreview, importing, locale, copy }) {
+function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, onAutomation, automation, importPreview, importing, locale, copy }) {
   return (
     <>
       {open && <button className="nav-backdrop" aria-label={copy.closeNavigation} onClick={onClose} />}
@@ -47,9 +49,12 @@ function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, im
 
         <nav className="feature-links" aria-label={copy.features}>
           <span className="section-label">{copy.workspace}</span>
+          <button type="button" className="feature-link automation-entry" aria-current={automation ? "page" : undefined} onClick={onAutomation}>
+            <CalendarDays size={17} strokeWidth={1.7} /><span>{copy.links[0]}</span>
+          </button>
           {pendingIcons.map((Icon, index) => (
             <button type="button" className="feature-link" key={index} disabled>
-              <Icon size={17} strokeWidth={1.7} /><span>{copy.links[index]}<small>{copy.pending}</small></span>
+              <Icon size={17} strokeWidth={1.7} /><span>{copy.links[index + 1]}<small>{copy.pending}</small></span>
             </button>
           ))}
         </nav>
@@ -118,7 +123,7 @@ function SearchDialog({ onClose, onSelect, locale, copy }) {
   );
 }
 
-function Composer({ draft, inputRef, generating, busy, model, onModel, onDraft, onSend, onStop, copy }) {
+function Composer({ draft, inputRef, generating, busy, model, onModel, onDraft, onSend, onStop, onBriefing, briefingBusy, briefingLabel, copy }) {
   return (
     <form className="composer" onSubmit={onSend}>
       <textarea
@@ -140,6 +145,8 @@ function Composer({ draft, inputRef, generating, busy, model, onModel, onDraft, 
           </select>
         </label>
         <div className="composer-actions">
+          <button type="button" className="automation-button composer-briefing" onClick={onBriefing}
+            disabled={briefingBusy || draft.trim().length > 1000}>{briefingLabel}</button>
           <span className="keyboard-hint">{copy.submitHint}</span>
           {generating ? <button className="send-button stop-button" type="button" aria-label={copy.stop} title={copy.stop} onClick={onStop}><Square size={15} fill="currentColor" /></button>
             : <button className="send-button" type="submit" aria-label={copy.send} title={copy.send} disabled={busy || !draft.trim()}><ArrowUp size={19} strokeWidth={2} /></button>}
@@ -295,6 +302,10 @@ export default function Workbench() {
   const [navOpen, setNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [automationOpen, setAutomationOpen] = useState(false);
+  const [highlightRun, setHighlightRun] = useState(null);
+  const [briefingBusy, setBriefingBusy] = useState(false);
+  const briefingRequest = useRef(null);
   const [notice, setNotice] = useState(null);
   const [revision, setRevision] = useState(0);
   const [hasPreview, setHasPreview] = useState(false);
@@ -424,6 +435,7 @@ export default function Workbench() {
 
   function selectChat(id) {
     selection.current += 1;
+    setAutomationOpen(false);
     if (id !== activeId) setCurrent(null);
     setActiveId(id);
     storeSelectedChat(id);
@@ -461,6 +473,33 @@ export default function Workbench() {
       if (error.message === "signedOut") setAccount(null);
     } finally {
       setSending(false);
+    }
+  }
+
+  function showAutomation(runId = null) {
+    setHighlightRun(runId);
+    setAutomationOpen(true);
+    setNavOpen(false);
+    setNotice(null);
+  }
+
+  async function queueBriefing() {
+    if (briefingBusy) return;
+    setBriefingBusy(true);
+    const topic = draft.trim();
+    const chatId = current?.id;
+    const payload = { topic, model, chatId };
+    if (JSON.stringify(briefingRequest.current?.payload) !== JSON.stringify(payload)) {
+      briefingRequest.current = { id: crypto.randomUUID(), payload };
+    }
+    try {
+      const { id } = await api("/api/automations/briefing", { data: { ...payload, id: briefingRequest.current.id } });
+      briefingRequest.current = null;
+      showAutomation(id);
+    } catch (error) {
+      setNotice(error.message);
+    } finally {
+      setBriefingBusy(false);
     }
   }
 
@@ -506,23 +545,27 @@ export default function Workbench() {
 
   const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)}
     busy={sending || Boolean(activeRun) || Boolean(activeId && !current)} model={model} onModel={setModel}
-    onDraft={setDraft} onSend={send} onStop={stop} copy={copy} />;
+    onDraft={setDraft} onSend={send} onStop={stop} onBriefing={queueBriefing} briefingBusy={briefingBusy}
+    briefingLabel={automationCopy[locale].makeBriefing} copy={copy} />;
 
   return (
     <div className="workbench">
-      <Sidebar chats={chats} activeId={activeId} open={navOpen} onClose={() => setNavOpen(false)}
-        onNew={startNew} onSearch={() => setSearchOpen(true)} onSelect={selectChat} locale={locale} copy={copy}
+      <Sidebar chats={chats} activeId={automationOpen ? null : activeId} automation={automationOpen} open={navOpen} onClose={() => setNavOpen(false)}
+        onNew={startNew} onSearch={() => setSearchOpen(true)} onSelect={selectChat} onAutomation={() => showAutomation()} locale={locale} copy={copy}
         importPreview={hasPreview ? importPreview : null} importing={importing} />
       <main className="main-panel">
         <header className="topbar">
           <button type="button" className="icon-button open-nav" aria-label={copy.openNavigation} aria-expanded={navOpen} onClick={() => setNavOpen(true)}><Menu size={21} /></button>
-          <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{current?.title ?? copy.newTaskTitle}</strong></div>
+          <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{automationOpen ? automationCopy[locale].title : current?.title ?? copy.newTaskTitle}</strong></div>
           <button type="button" className="icon-button" aria-label={copy.files} title={copy.files} onClick={() => setFilesOpen(true)}><FolderOpen size={18} /></button>
           <LanguageToggle copy={copy} onToggle={toggleLanguage} />
           <button type="button" className="icon-button" aria-label={copy.signOut} title={copy.signOut} onClick={signOut}><LogOut size={18} /></button>
         </header>
         {notice && <p role="status" className="storage-notice">{statusLabel(copy, notice)}</p>}
-        {current ? (
+        {automationOpen ? (
+          <AutomationPanel key={highlightRun || "automation"} api={api} locale={locale} models={models}
+            highlight={highlightRun} markdownComponents={markdownComponents} />
+        ) : current ? (
           <div className="chat-view">
             <div className="messages" aria-label={copy.chatContent}>
               <div className="message-column">

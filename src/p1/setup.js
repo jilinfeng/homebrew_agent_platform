@@ -2,6 +2,7 @@ import { getMigrations } from "better-auth/db/migration";
 import { readFile } from "node:fs/promises";
 import { createAuth } from "./auth.js";
 import { database, transaction } from "./database.js";
+import { migrateAutomationQueue } from "../p2/queue.js";
 
 const pool = database();
 try {
@@ -14,7 +15,7 @@ try {
       await client.query("CREATE TABLE IF NOT EXISTS p1_schema_migrations (version text PRIMARY KEY)");
       const { rows } = await client.query("SELECT version FROM p1_schema_migrations");
       const applied = new Set(rows.map(({ version }) => version));
-      for (const migration of ["schema.sql", "preview.sql"]) {
+      for (const migration of ["schema.sql", "preview.sql", "../p2/schema.sql", "../p2/cron-cursor.sql"]) {
         if (applied.has(migration)) continue;
         const schema = await readFile(new URL(migration, import.meta.url), "utf8");
         await transaction(client, async (connection) => {
@@ -22,7 +23,8 @@ try {
           await connection.query("INSERT INTO p1_schema_migrations(version) VALUES ($1)", [migration]);
         });
       }
-      console.log("P1 database schema ready");
+      await migrateAutomationQueue();
+      console.log("Workbench database and automation queues ready");
     } finally {
       // End this dedicated connection to release the migration lock on both success and failure.
       client.release(true);
@@ -41,7 +43,7 @@ try {
     throw new Error("Use migrate or create-account");
   }
 } catch (error) {
-  console.error(error instanceof Error ? error.message : "P1 database setup failed");
+  console.error(error instanceof Error ? error.message : "Workbench database setup failed");
   process.exitCode = 1;
 } finally {
   await pool.end();

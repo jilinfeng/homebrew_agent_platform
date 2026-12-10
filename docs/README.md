@@ -6,4 +6,5 @@
 
 从 [分阶段执行清单](plan/分阶段执行清单.md) 查看当前进度和下一项工作，从 [执行计划](plan/Agent工作台执行计划.md) 查看项目范围和技术选型。
 
-[P1 Agent工作台](working/p1-workbench.md) 记录界面预览、中英文切换、会话存储和启动方式。
+- [P1 启动手册](working/p1-workbench.md) 记录工作台界面、登录、会话和文件使用方式。
+- [P2 后台任务与每日简报](working/p2-automation.md) 记录任务配置、运行历史和产物下载。
