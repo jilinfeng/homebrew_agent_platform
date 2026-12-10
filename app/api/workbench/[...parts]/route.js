@@ -1,9 +1,17 @@
 import { cancelRun, chatHistory, importPreviewChat, recentChats, RequestError, uuid } from "../../../../src/p1/chats.js";
 import { listFiles, readWorkspaceFile, writeWorkspaceFile } from "../../../../src/p1/files.js";
 import { artifactResponse, getArtifact } from "../../../../src/p1/artifacts.js";
+import { databaseScope } from "../../../../src/p1/database.js";
 import { json, requestJson, streamEvents, workbenchHandler } from "../../../../src/p1/http.js";
 
 export const runtime = "nodejs";
+
+function linkedResource({ parts }) {
+  const [resource, id, action] = parts;
+  if (resource === "chats" && parts.length === 2) return ["chat", id];
+  if (resource === "artifacts" && id) return ["artifact", id];
+  if (resource === "runs" && action === "events") return ["run", id];
+}
 
 export const GET = workbenchHandler(async (request, workspaceId, { parts }) => {
   const [resource, id, action] = parts;
@@ -13,7 +21,7 @@ export const GET = workbenchHandler(async (request, workspaceId, { parts }) => {
     return json(await recentChats(workspaceId, query));
   }
   if (resource === "chats" && parts.length === 2 && uuid.test(id)) {
-    return json(await chatHistory(workspaceId, id));
+    return json({ ...await chatHistory(workspaceId, id), workspaceId });
   }
   if (resource === "runs" && parts.length === 3 && uuid.test(id) && action === "events") {
     return streamEvents(request, workspaceId, id);
@@ -41,11 +49,13 @@ export const GET = workbenchHandler(async (request, workspaceId, { parts }) => {
     });
   }
   throw new RequestError("notFound", 404);
-});
+}, { resource: linkedResource });
 
 export const POST = workbenchHandler(async (request, workspaceId, { parts }) => {
   const [resource, id, action] = parts;
   if (resource === "chats" && id === "import" && parts.length === 2) {
+    const { personal, role } = databaseScope();
+    if (!personal || role !== "owner") throw new RequestError("forbidden", 403);
     await importPreviewChat(workspaceId, await requestJson(request, 2600000));
     return json({ ok: true });
   }

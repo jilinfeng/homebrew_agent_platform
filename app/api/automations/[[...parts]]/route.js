@@ -1,5 +1,5 @@
 import { RequestError, uuid } from "../../../../src/p1/chats.js";
-import { json, requestJson, workbenchHandler } from "../../../../src/p1/http.js";
+import { json, requestJson, requireManager, workbenchHandler } from "../../../../src/p1/http.js";
 import { downloadReport } from "../../../../src/p2/reports.js";
 import {
   automationHistory, cancelAutomationRun, createTask, runBriefingFromChat, runTaskNow, setTaskPaused,
@@ -22,9 +22,11 @@ export const GET = workbenchHandler(async (_request, workspaceId, { parts = [] }
     });
   }
   throw new RequestError("notFound", 404);
-});
+}, { resource: ({ parts = [] }) => parts.length === 3 && parts[0] === "runs" && parts[2] === "report"
+  ? ["report", parts[1]] : undefined });
 
 export const POST = workbenchHandler(async (request, workspaceId, { parts = [] }) => {
+  requireManager();
   const [resource, id, action] = parts;
   if (parts.length === 1 && resource === "tasks") {
     return json(await createTask(workspaceId, await requestJson(request, 12000)), 201);

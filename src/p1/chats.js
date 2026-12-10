@@ -1,4 +1,4 @@
-import { database, transaction } from "./database.js";
+import { database, databaseScope, transaction } from "./database.js";
 import { checkedSkillVersion } from "../p3/skills.js";
 
 export const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -10,24 +10,6 @@ export class RequestError extends Error {
     super(code);
     this.status = status;
   }
-}
-
-export async function personalWorkspace(userId) {
-  const pool = database();
-  const query = `
-    SELECT w.id FROM p1_workspaces w JOIN p1_tenants t ON t.id = w.tenant_id
-    WHERE t.owner_id = $1`;
-  const existing = await pool.query(query, [userId]);
-  if (existing.rowCount) return existing.rows[0].id;
-  return transaction(pool, async (client) => {
-    const { rows: [tenant] } = await client.query(`
-      INSERT INTO p1_tenants (owner_id) VALUES ($1)
-      ON CONFLICT (owner_id) DO UPDATE SET owner_id = EXCLUDED.owner_id
-      RETURNING id`, [userId]);
-    await client.query("INSERT INTO p1_workspaces (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING", [tenant.id]);
-    const { rows: [workspace] } = await client.query(query, [userId]);
-    return workspace.id;
-  });
 }
 
 export async function recentChats(workspaceId, query) {
@@ -50,6 +32,7 @@ export async function chatHistory(workspaceId, id) {
         SELECT jsonb_agg(jsonb_build_object(
           'id', r.id, 'model', r.model, 'prompt', r.prompt, 'answer', r.answer,
           'seq', r.seq, 'status', r.status, 'error', r.error,
+          'canCancel', coalesce(r.actor_id = workbench_scope.actor() OR (SELECT workbench_scope.actor_role()) IN ('owner', 'admin'), false),
           'artifacts', coalesce((
             SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'format', a.format, 'size', a.size) ORDER BY a.position)
             FROM artifacts a WHERE a.run_id = r.id AND a.workspace_id = s.workspace_id AND r.status = 'completed'
@@ -81,8 +64,9 @@ export async function createRun(workspaceId, { id, runId, model, locale, prompt,
     if (active.rowCount) throw new RequestError("busy", 409);
     const skill = await checkedSkillVersion(client, workspaceId, skillVersionId);
     const inserted = await client.query(`
-      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id) VALUES ($1, $2, $3, $4, $5, $6)
-      ON CONFLICT (id) DO NOTHING`, [runId, id, model, locale, prompt, skill]);
+      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id, workspace_id, actor_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      ON CONFLICT (id) DO NOTHING`, [runId, id, model, locale, prompt, skill, workspaceId, databaseScope()?.userId ?? null]);
     if (!inserted.rowCount) throw new RequestError("notFound", 404);
     await client.query("UPDATE p1_sessions SET updated_at = clock_timestamp() WHERE id = $1", [id]);
     return { id, runId };
@@ -115,20 +99,27 @@ export async function importPreviewChat(workspaceId, input) {
     [workspaceId, input.id, title, updatedAt]);
     if (!chat) return;
     await client.query(`
-      INSERT INTO p1_runs(id, session_id, model, locale, prompt, answer, status, created_at)
+      INSERT INTO p1_runs(id, session_id, model, locale, prompt, answer, status, created_at, workspace_id)
       SELECT gen_random_uuid(), $1, 'qwen', 'zh-CN', t.prompt, t.answer, 'completed',
-        $2::timestamptz - (cardinality($3::text[]) - t.position) * interval '1 millisecond'
+        $2::timestamptz - (cardinality($3::text[]) - t.position) * interval '1 millisecond', $5
       FROM unnest($3::text[], $4::text[]) WITH ORDINALITY AS t(prompt, answer, position)`,
-    [chat.id, updatedAt, turns.map(({ prompt }) => prompt), turns.map(({ answer }) => answer)]);
+    [chat.id, updatedAt, turns.map(({ prompt }) => prompt), turns.map(({ answer }) => answer), workspaceId]);
   });
 }
 
 export async function cancelRun(workspaceId, runId) {
-  const { rowCount } = await database().query(`
-    UPDATE p1_runs r SET cancel_requested = true
-    FROM p1_sessions s
-    WHERE r.id = $1 AND r.session_id = s.id AND s.workspace_id = $2`, [runId, workspaceId]);
-  if (!rowCount) throw new RequestError("notFound", 404);
+  const { rows: [{ visible, changed }] } = await database().query(`
+    WITH target AS (
+      SELECT id, actor_id FROM p1_runs WHERE id = $1 AND workspace_id = $2
+    ), cancelled AS (
+      UPDATE p1_runs r SET cancel_requested = true FROM target
+      WHERE r.id = target.id
+        AND (workbench_scope.actor_role() IN ('owner', 'admin') OR target.actor_id = workbench_scope.actor())
+      RETURNING r.id
+    )
+    SELECT EXISTS(SELECT FROM target) AS visible, EXISTS(SELECT FROM cancelled) AS changed`, [runId, workspaceId]);
+  if (!visible) throw new RequestError("notFound", 404);
+  if (!changed) throw new RequestError("forbidden", 403);
 }
 
 export async function eventsPage(workspaceId, runId, after) {
@@ -145,15 +136,18 @@ export async function eventsPage(workspaceId, runId, after) {
   return run;
 }
 
-export async function appendRunEvent(client, runId, payload, { status, error } = {}) {
+export async function appendRunEvent(client, runId, payload, { status, error, requireActiveActor = false } = {}) {
   const { rows: [run] } = await client.query(`
     WITH changed AS (
       UPDATE p1_runs SET seq = seq + 1, answer = answer || $2,
         status = coalesce($3, status), error = coalesce($4, error)
-      WHERE id = $1 AND status IN ('queued', 'running') RETURNING id, seq
+      WHERE id = $1 AND status IN ('queued', 'running')
+        AND (NOT $6 OR (NOT cancel_requested AND workbench_scope.run_allowed(actor_id)))
+      RETURNING id, seq, workspace_id
     )
-    INSERT INTO p1_events(run_id, seq, payload)
-    SELECT id, seq, $5 FROM changed RETURNING seq`,
-  [runId, payload.delta ?? "", status ?? null, error ?? null, JSON.stringify(payload)]);
-  if (!run) throw new Error("Cannot append to inactive run");
+    INSERT INTO p1_events(run_id, seq, payload, workspace_id)
+    SELECT id, seq, $5, workspace_id FROM changed RETURNING seq`,
+  [runId, payload.delta ?? "", status ?? null, error ?? null, JSON.stringify(payload), requireActiveActor]);
+  if (!run && !requireActiveActor) throw new Error("Cannot append to inactive run");
+  return Boolean(run);
 }

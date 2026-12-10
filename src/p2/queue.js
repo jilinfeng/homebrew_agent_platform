@@ -1,5 +1,5 @@
 import { PgBoss } from "pg-boss";
-import { database } from "../p1/database.js";
+import { rawDatabase } from "../p1/database.js";
 
 export const runQueue = "workbench-briefing-run";
 export const triggerQueue = "workbench-briefing-trigger";
@@ -10,11 +10,14 @@ export function queueConnection(connection) {
 
 export function automationBoss({ migrate = false, worker = false } = {}) {
   const boss = new PgBoss({
-    ...queueConnection(database()),
+    ...queueConnection(rawDatabase()),
     schema: "pgboss",
     migrate,
     schedule: false,
     supervise: worker,
+    registerInstance: worker,
+    // Index maintenance uses the migration role. Workers keep queue polling and recovery privileges.
+    reindex: false,
     superviseIntervalSeconds: 10,
   });
   boss.on("error", (error) => console.error("Automation queue error", error.code || error.name));
