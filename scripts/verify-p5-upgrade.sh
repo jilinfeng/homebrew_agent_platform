@@ -117,4 +117,8 @@ done
 curl --noproxy '*' --silent --fail "$P5_TEST_URL/" >/dev/null
 
 node scripts/verify-p5.mjs
+if grep -q 'Automation queue error' "$stage/web.log"; then
+  echo 'The Web producer emitted a queue error' >&2
+  exit 1
+fi
 printf 'P5 upgraded database and restored volumes verified through HTTP and both runtime roles\n'

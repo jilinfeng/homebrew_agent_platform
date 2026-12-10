@@ -15,6 +15,7 @@ export function automationBoss({ migrate = false, worker = false } = {}) {
     migrate,
     schedule: false,
     supervise: worker,
+    registerInstance: worker,
     // Index maintenance uses the migration role. Workers keep queue polling and recovery privileges.
     reindex: false,
     superviseIntervalSeconds: 10,
