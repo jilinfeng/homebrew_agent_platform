@@ -25,7 +25,7 @@ x-sandbox: &sandbox
         create_host_path: false
 
 services:
-  sandbox:
+  sandbox: &isolated
     <<: *sandbox
     security_opt:
       - no-new-privileges:true
@@ -60,9 +60,24 @@ services:
       - --ro-bind
       - /opt/workbench
       - /opt/workbench
-      - --
-      - /usr/local/bin/node
-    command: ["/opt/workbench/text-summary.mjs"]
+    command: ["--", "/usr/local/bin/node", "/opt/workbench/text-summary.mjs"]
+  chat:
+    <<: *isolated
+    volumes:
+      - type: bind
+        source: ${P3_RUN_INPUT}
+        target: /input
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${P5_RUN_OUTPUT:-/dev/null}
+        target: /run-output
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${P5_RUN_WORK:-/dev/null}
+        target: /run-work
+        bind: {create_host_path: false}
+    command: ["--tmpfs", "/work", "--bind", "/run-output", "/output", "--", "/usr/local/bin/node", "/opt/workbench/chat.mjs"]
   baseline:
     <<: *sandbox
     profiles: [benchmark]

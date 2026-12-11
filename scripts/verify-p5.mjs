@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
+import { testChatSandbox } from "./verify-p5-chat.mjs";
+import { testProjects } from "./verify-p5-projects.mjs";
 
 // Run against the isolated, upgraded fixture described in the P5 implementation checklist.
 const { P5_TEST_URL, P5_TEST_FIXTURE, P5_TEST_ACCOUNT_PASSWORD, WORKBENCH_WEB_DB_PASSWORD, WORKBENCH_WORKER_DB_PASSWORD } = process.env;
@@ -48,14 +51,14 @@ async function member(account, workspace, user, action, expect = 200) {
   return json(members, { account, workspace, data: { email: `${user}@example.test`, action }, expect });
 }
 
-async function chat(account, workspace, prompt, id = randomUUID()) {
+async function chat(account, workspace, prompt, id = randomUUID(), workspaceWrites = false, projectId = null) {
   const runId = randomUUID();
-  await json("/api/chat", { account, workspace, data: { id, runId, model: "qwen", prompt }, expect: 202 });
+  await json("/api/chat", { account, workspace, data: { id, runId, model: "qwen", prompt, workspaceWrites, projectId }, expect: 202 });
   return { id, runId };
 }
 
 async function eventually(operation, check) {
-  for (let n = 0; n < 100; n++) {
+  for (let n = 0; n < 220; n++) {
     const value = await operation();
     if (check(value)) return value;
     await delay(120);
@@ -69,6 +72,28 @@ async function scope(client, userId, workspace) {
     [userId, workspace]);
 }
 
+async function checkTenantWrites(client, table, other) {
+  const { rows: [{ column }] } = await client.query(`
+    SELECT (SELECT attname FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0
+      AND NOT attisdropped AND has_column_privilege(current_user, $1::text, attname::text, 'UPDATE') ORDER BY attnum LIMIT 1) AS column`, [table]);
+  const statements = [
+    [`INSERT INTO "${table}" (workspace_id) VALUES ($1)`, false],
+    [`UPDATE "${table}" SET "${column ?? "workspace_id"}" = "${column ?? "workspace_id"}" WHERE workspace_id = $1`, Boolean(column)],
+    [`DELETE FROM "${table}" WHERE workspace_id = $1`, (table === "p3_memories" && client.user === "workbench_web") ||
+      (table === "p5_chat_artifact_staging" && client.user === "workbench_worker")],
+  ];
+  for (const [statement, canRun] of statements) {
+    await client.query("SAVEPOINT cross_workspace_write");
+    if (canRun) {
+      assert.equal((await client.query(statement, [other.workspaceId])).rowCount, 0, statement);
+    } else {
+      await assert.rejects(client.query(statement, [other.workspaceId]), { code: "42501" }, statement);
+      await client.query("ROLLBACK TO SAVEPOINT cross_workspace_write");
+    }
+    await client.query("RELEASE SAVEPOINT cross_workspace_write");
+  }
+}
+
 async function databaseIsolation(role, password) {
   const client = new pg.Client({ user: role, password });
   await client.connect();
@@ -77,18 +102,34 @@ async function databaseIsolation(role, password) {
       SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`);
     assert.deepEqual(flags, { rolsuper: false, rolbypassrls: false });
     const tables = ["p1_sessions", "p1_runs", "p1_events", "artifacts", "p2_tasks", "p2_runs",
-      "p3_skills", "p3_skill_versions", "p3_memories", "p3_context7"];
+      "p3_skills", "p3_skill_versions", "p3_memories", "p3_context7", "p5_projects"];
+    if (role === "workbench_worker") tables.push("p5_model_credentials", "p5_chat_artifact_staging");
     const { rows } = await client.query(`
       SELECT relname, relrowsecurity FROM pg_class WHERE relname = ANY($1) AND relowner <> current_user::regrole
     `, [tables]);
     assert.equal(rows.length, tables.length);
     assert.ok(rows.every(({ relrowsecurity }) => relrowsecurity));
+    const controlTables = ["p1_tenants", "p1_workspaces", "p5_members", "p5_chat_sandbox_slots", "p5_chat_sandbox_turns"];
+    const controls = await client.query("SELECT relrowsecurity FROM pg_class WHERE relname = ANY($1)", [controlTables]);
+    assert.equal(controls.rowCount, controlTables.length);
+    assert.ok(controls.rows.every(({ relrowsecurity }) => relrowsecurity));
+    await assert.rejects(client.query("SELECT * FROM p5_chat_sandbox_slots"), { code: "42501" });
+    if (role === "workbench_web") {
+      await assert.rejects(client.query("SELECT * FROM p5_model_credentials"), { code: "42501" });
+      await assert.rejects(client.query("SELECT * FROM p5_chat_artifact_staging"), { code: "42501" });
+    }
 
     for (const [target, other, close] of [[a, b, "COMMIT"], [b, a, "ROLLBACK"]]) {
       await scope(client, target.userId, target.workspaceId);
+      if (role === "workbench_web") {
+        assert.deepEqual((await client.query("SELECT id FROM p1_workspaces")).rows, [{ id: target.workspaceId }]);
+        assert.deepEqual((await client.query("SELECT user_id FROM p5_members")).rows, [{ user_id: target.userId }]);
+        assert.equal((await client.query("SELECT id FROM p1_tenants")).rowCount, 1);
+      }
       for (const table of tables) {
         const { rows: [entry] } = await client.query(`SELECT array_agg(DISTINCT workspace_id) AS owners FROM ${table}`);
         assert.deepEqual(entry.owners, [target.workspaceId], `${role}: ${table}`);
+        await checkTenantWrites(client, table, other);
       }
       const [update, column] = role === "workbench_web" ? ["p1_sessions", "updated_at"] : ["p2_runs", "finished_at"];
       assert.equal((await client.query(`UPDATE ${update} SET ${column} = clock_timestamp() WHERE workspace_id = $1`,
@@ -137,6 +178,50 @@ async function databaseIsolation(role, password) {
   }
 }
 
+async function sandboxQuota() {
+  const admin = new pg.Client();
+  const workers = Array.from({ length: 5 }, () => new pg.Client({
+    user: "workbench_worker", password: WORKBENCH_WORKER_DB_PASSWORD,
+  }));
+  const cases = [a, a, a, a, b].map((target) => ({ target, id: randomUUID(), session: randomUUID() }));
+  await Promise.all([admin, ...workers].map((client) => client.connect()));
+  async function slot(index, operation, workspace = cases[index].target) {
+    const client = workers[index];
+    await scope(client, workspace.userId, workspace.workspaceId);
+    try {
+      const { rows: [{ value }] } = await client.query(`SELECT ${operation} AS value`, [cases[index].id]);
+      return value;
+    } finally {
+      await client.query("COMMIT");
+    }
+  }
+  const reserve = "workbench_scope.reserve_chat_sandbox($1)";
+  const close = "workbench_scope.chat_sandbox_slot($1, true)";
+  try {
+    for (const { target, id, session } of cases) {
+      await admin.query("INSERT INTO p1_sessions (id, workspace_id, title) VALUES ($1, $2, 'quota fixture')",
+        [session, target.workspaceId]);
+      await admin.query(`
+        INSERT INTO p1_runs(id, session_id, workspace_id, actor_id, model, locale, prompt, status)
+        VALUES ($1, $2, $3, $4, 'qwen', 'en', 'quota fixture', 'running')`,
+      [id, session, target.workspaceId, target.userId]);
+    }
+    assert.deepEqual(await Promise.all([slot(0, reserve), slot(4, reserve)]), ["active", "active"]);
+    const waiting = await Promise.all([slot(1, reserve), slot(2, reserve), slot(3, reserve)]);
+    assert.deepEqual(waiting.toSorted(), ["limited", "queued", "queued"]);
+    assert.equal(await slot(0, close, b), "none");
+    assert.equal((await admin.query("SELECT count(*)::int AS n FROM p5_chat_sandbox_slots WHERE active")).rows[0].n, 2);
+    assert.equal(await slot(0, close), "active");
+    const next = await Promise.all([slot(1, reserve), slot(2, reserve), slot(3, reserve)]);
+    assert.equal(next.filter((state) => state === "active").length, 1);
+    assert.equal((await admin.query("SELECT count(*)::int AS n FROM p5_chat_sandbox_slots WHERE active")).rows[0].n, 2);
+  } finally {
+    await admin.query("DELETE FROM p1_sessions WHERE id = ANY($1)", [cases.map(({ session }) => session)]);
+    await Promise.all([admin, ...workers].map((client) => client.end()));
+  }
+  console.log("Across separate Worker connections: one active slot per tenant, waiting cap and global cap, scoped release and slot reuse passed");
+}
+
 for (const [index, account] of ["owner-a", "owner-b", "admin-a", "member-a", "dual-a"].entries()) {
   if (index === 3) await delay(11000); // Better Auth throttles sign-ins from the same address.
   const response = await http("/api/auth/sign-in/email", {
@@ -175,6 +260,9 @@ for (const [home, other, label] of [[a, b, "a"], [b, a, "b"]]) {
   assert.equal((await json("/api/capabilities/memory", space))[0].id, home.memory);
   assert.equal((await json("/api/capabilities", space)).skills[0].id, home.skill);
   assert.equal((await json("/api/capabilities/context7", space)).hasCredential, true);
+  assert.equal(createHash("sha256").update(await readFile(join(process.env.P1_DATA_DIR, home.sessionFile))).digest("hex"), home.sessionDigest);
+  const schedule = (await json(automations, space)).tasks.find(({ id }) => id === home.scheduled);
+  assert.deepEqual([schedule.kind, schedule.status, schedule.fire_at], ["once", "active", "2099-01-01T01:00:00.000Z"]);
 }
 await http(`${api}/artifacts/${b.artifact}/preview`, { account: "owner-a", expect: 404 });
 await http(`${automations}/runs/${b.report}/report`, { account: "owner-a", expect: 404 });
@@ -183,9 +271,29 @@ await http("/api/capabilities/context7", { ...memberA, method: "PATCH", data: { 
 await http(`${automations}/tasks`, { ...memberA, data: {}, expect: 403 });
 console.log("HTTP login, workspace sharing, permissions and legacy links passed");
 
-await databaseIsolation("workbench_web", WORKBENCH_WEB_DB_PASSWORD);
-await databaseIsolation("workbench_worker", WORKBENCH_WORKER_DB_PASSWORD);
+const isolationAdmin = new pg.Client();
+await isolationAdmin.connect();
+try {
+  for (const tenant of [a, b]) {
+    await isolationAdmin.query(`INSERT INTO p5_projects (id, workspace_id, name)
+      VALUES ($1, $2, 'isolation fixture')`, [tenant.chat, tenant.workspaceId]);
+    await isolationAdmin.query(`
+      INSERT INTO p5_chat_artifact_staging
+        (id, workspace_id, session_id, run_id, project_id, operation_id, name, content, size, sha256, position)
+      SELECT $1, workspace_id, session_id, id, $2, 'isolation-fixture', 'isolation.txt', 'test', 4, $3, 0
+      FROM p1_runs WHERE session_id=$2 LIMIT 1`, [
+      tenant.chat, tenant.chat, createHash("sha256").update("test").digest("hex"),
+    ]);
+  }
+  await databaseIsolation("workbench_web", WORKBENCH_WEB_DB_PASSWORD);
+  await databaseIsolation("workbench_worker", WORKBENCH_WORKER_DB_PASSWORD);
+} finally {
+  await isolationAdmin.query("DELETE FROM p5_chat_artifact_staging WHERE id = ANY($1)", [[a.chat, b.chat]]);
+  await isolationAdmin.query("DELETE FROM p5_projects WHERE id = ANY($1)", [[a.chat, b.chat]]);
+  await isolationAdmin.end();
+}
 console.log("RLS, connection reuse and composite foreign keys passed with both database roles");
+await sandboxQuota();
 
 const queued = await chat("member-a", a.workspaceId, "queued revocation");
 await http(`${api}/runs/${queued.runId}/cancel`, { ...dual, data: {}, expect: 403 });
@@ -236,7 +344,8 @@ const dispatch = spawn(process.execPath, ["--input-type=module", "-e", `
   }
 `], { stdio: "inherit", env: workerEnv });
 assert.equal((await once(dispatch, "exit"))[0], 0);
-const worker = spawn(process.execPath, ["src/orchestrator/run-worker.js"], { stdio: "inherit", env: workerEnv });
+const startWorker = () => spawn(process.execPath, ["src/orchestrator/run-worker.js"], { stdio: "inherit", env: workerEnv });
+let worker = startWorker();
 try {
   const chatRun = (run, options) => json(`${api}/chats/${run.id}`, options).then((chat) =>
     chat.runs.find(({ id }) => id === run.runId));
@@ -254,6 +363,8 @@ try {
 
   const followUp = await chat("owner-a", a.workspaceId, "follow-up", deliver.id);
   assert.equal((await eventually(() => chatRun(followUp, ownerA), ({ status }) => status === "completed")).status, "completed");
+  const legacy = await chat("owner-a", a.workspaceId, "continue legacy history", a.chat);
+  assert.equal((await eventually(() => chatRun(legacy, ownerA), ({ status }) => status === "completed")).answer, "P5 synthetic reply");
   await member("owner-a", a.workspaceId, "member-a", "member");
   const slow = await chat("member-a", a.workspaceId, "slow test");
   const stream = await http(`${api}/runs/${slow.runId}/events`, memberA);
@@ -278,7 +389,7 @@ try {
       (row) => row?.status === "completed");
     assert.equal(output.artifacts.length, 1);
     const file = await http(`${api}/artifacts/${output.artifacts[0].id}/download`, options);
-    assert.match(await file.text(), new RegExp(content));
+    assert.match(await file.text(), process.env.P5_CHAT_SANDBOX === "1" ? /Lines: 1/ : new RegExp(content));
   }
   await eventually(() => history(ownerA).then((runs) => runs.find(({ id }) => id === revokedManual.id)),
     (row) => row?.status === "cancelled");
@@ -289,6 +400,17 @@ try {
   assert.equal(cron.length, 1, "Concurrent Cron dispatch must enqueue a single occurrence");
   assert.equal(cron[0].source, "cron");
   console.log("Worker chat continuation, SSE replay and revocation, artifacts, idempotent manual runs, one-time and Cron schedules passed");
+  if (process.env.P5_CHAT_SANDBOX === "1") {
+    await testChatSandbox({ http, json, chat, chatRun, eventually, ownerA, ownerB, member, startWorker,
+      restartWorker: async (signal = "SIGKILL") => {
+        if (worker.exitCode === null && worker.signalCode === null) {
+          worker.kill(signal);
+          await once(worker, "exit");
+        }
+        worker = startWorker();
+      } });
+    await testProjects({ http, json, chat, chatRun, eventually, ownerA, ownerB, startWorker });
+  }
 } finally {
   if (worker.exitCode === null && worker.signalCode === null) {
     worker.kill("SIGTERM");

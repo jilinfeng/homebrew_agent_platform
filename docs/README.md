@@ -6,6 +6,10 @@ Agent工作台是一个可以自托管的个人 AI 助手，面向家庭和个�
 
 ## 当前已实现
 
+### P4 · 个人版发布
+
+个人版已于 2026 年 12 月 10 日发布 `v0.1.0`，已在部署机验证升级、备份恢复和移动端访问。 [P4 发布验收](working/gitflow-and-deploy.md#v010-发布验收)
+
 ### P3 · 工作区能力
 
 - 支持导入、匹配和指定版本的工作区技能，按任务连接 Context7，并管理跨会话记忆。
@@ -37,7 +41,7 @@ PostgreSQL 保存会话索引、运行和事件。Pi 的 JSONL 会话记录保�
 - Pi SDK 以 npm 依赖嵌入 Node.js Worker，提供模型会话、流式工具调用、自动压缩和 JSONL 会话重开。
 - 独立冒烟入口验证 Qwen、DeepSeek 和 GLM 的工具调用、结果回传及会话恢复。联网冒烟通过 DeepSeek Search 和 Fetch 验证来源链接和网页正文。
 
-[P0 冒烟命令与配置](working/p0-worker.md) · [P0 验收记录](working/p0-validation.md)
+[P0 冒烟命令与配置](working/p0-worker.md) · [P0 验收记录](archive/p0-validation.md)
 
 ## 快速开始
 
@@ -51,7 +55,7 @@ docker compose --profile web up --build -d
 
 ## 待上线
 
-- **P4–P5** · 个人版发布、备份与恢复、多租户隔离。
+- **P5** · 多租户隔离。
 
 ## 源码目录
 
