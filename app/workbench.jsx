@@ -9,7 +9,8 @@ import {
 } from "lucide-react";
 import { brandName, defaultLocale, isLocale, translations } from "./i18n.js";
 import AutomationPanel from "./automations.jsx";
-import Capabilities, { SkillOptions } from "./capabilities.jsx";
+import Capabilities, { skillOptions } from "./capabilities.jsx";
+import WorkbenchPicker from "./workbench-picker.jsx";
 import { capabilityCopy } from "./capability-copy.js";
 import { automationCopy } from "./automation-copy.js";
 import { clientUUID } from "./client-uuid.js";
@@ -155,46 +156,31 @@ function Composer({ draft, inputRef, generating, busy, model, models, modelReady
       <div className="composer-tools">
         <div className="composer-context">
           {artifactControls && <AddArtifact compact {...artifactControls} />}
-          {projectSelection && <label className="composer-project" title={projectSelection.selected?.name ?? projectsCopy.choose}>
-            <FolderOpen size={15} aria-hidden="true" />
-            <select aria-label={projectsCopy.choose} value={projectSelection.selected?.id ?? ""}
-              disabled={busy || !projectSelection.items.length} onChange={(event) => projectSelection.choose(event.target.value)}>
-              <option value="">{projectSelection.loading && !projectSelection.items.length ? projectsCopy.loading : projectsCopy.noProject}</option>
-              {projectSelection.items.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-            </select>
-          </label>}
+          {projectSelection && <WorkbenchPicker label={projectsCopy.choose} value={projectSelection.selected?.id ?? ""}
+            icon={<FolderOpen size={14} aria-hidden="true" />} disabled={busy || !projectSelection.items.length}
+            onChange={projectSelection.choose} options={[
+              { value: "", label: projectSelection.loading && !projectSelection.items.length ? projectsCopy.loading : projectsCopy.noProject },
+              ...projectSelection.items.map(({ id, name }) => ({ value: id, label: name })),
+            ]} />}
           {projectSelection?.error && <button type="button" className="composer-project" onClick={projectSelection.retry}>{projectsCopy.retry}</button>}
           {chatProject && <button type="button" className="composer-project" aria-label={`${projectsCopy.title} · ${chatProject.name}`}
             title={chatProject.name} onClick={onOpenProject}><FolderOpen size={15} /><span>{chatProject.name}</span><ChevronRight size={14} /></button>}
           {directoryControl}
         </div>
         <div className="composer-actions">
-          {skills.some(({ enabled }) => enabled) && <label className="model-chip composer-skill">
-            <select value={skillVersionId} aria-label={skillCopy.selectSkill} disabled={busy}
-              onChange={(event) => onSkill(event.target.value)}><SkillOptions skills={skills} copy={skillCopy} /></select>
-          </label>}
-          <label className="model-chip">
-            <span aria-hidden="true" />
-            <select value={model} onChange={(event) => onModel(event.target.value)} aria-label={copy.model} disabled={busy}>
-              {!models.length && <option value={model}>{copy.modelNotConfigured}</option>}
-              {models.map(([id, name, configured]) => <option key={id} value={id} disabled={!configured}>{name}{!configured && ` · ${copy.modelNotConfigured}`}</option>)}
-            </select>
-          </label>
-          <label className="model-chip thinking-chip" title={copy.thinkingLevel}>
-            <Brain size={13} aria-hidden="true" />
-            <select value={thinkingLevel} aria-label={copy.thinkingLevel} disabled={busy}
-              onChange={(event) => onThinkingLevel(event.target.value)}>
-              {thinkingLevels[model].map((level) => <option value={level} key={level}>{copy.thinkingLevels[level]}</option>)}
-            </select>
-          </label>
-          <label className={approvalMode === "auto" ? "model-chip approval-mode-chip is-auto" : "model-chip approval-mode-chip"}
-            title={copy.approvalModeDescription[approvalMode]}>
-            <ShieldCheck size={14} aria-hidden="true" />
-            <select value={approvalMode} aria-label={copy.approvalMode} disabled={busy}
-              onChange={(event) => onApprovalMode(event.target.value)}>
-              {approvalModes.map((mode) => <option key={mode} value={mode}>{copy.approvalModes[mode]}</option>)}
-            </select>
-          </label>
+          {skills.some(({ enabled }) => enabled) && <WorkbenchPicker label={skillCopy.selectSkill} value={skillVersionId}
+            triggerText={skillVersionId ? undefined : skillCopy.automaticShort}
+            icon={<Sparkles size={14} aria-hidden="true" />} options={skillOptions(skills, skillCopy)} onChange={onSkill} disabled={busy} />}
+          <WorkbenchPicker label={copy.model} value={model} icon={<i className="composer-model-indicator" aria-hidden="true" />}
+            options={models.length ? models.map(([id, name, configured]) => ({ value: id, label: name,
+              detail: configured ? undefined : copy.modelNotConfigured, disabled: !configured })) :
+              [{ value: model, label: copy.modelNotConfigured, disabled: true }]} onChange={onModel} disabled={busy} />
+          <WorkbenchPicker label={copy.thinkingLevel} value={thinkingLevel} icon={<Brain size={14} aria-hidden="true" />}
+            options={thinkingLevels[model].map((level) => ({ value: level, label: copy.thinkingLevels[level] }))}
+            onChange={onThinkingLevel} disabled={busy} />
+          <WorkbenchPicker label={copy.approvalMode} value={approvalMode} icon={<ShieldCheck size={14} aria-hidden="true" />}
+            options={approvalModes.map((mode) => ({ value: mode, label: copy.approvalModes[mode], detail: copy.approvalModeDescription[mode] }))}
+            onChange={onApprovalMode} disabled={busy} accented={approvalMode === "auto"} />
           {generating ? <button className="send-button stop-button" type="button" aria-label={copy.stop} title={copy.stop} onClick={onStop}><Square size={15} fill="currentColor" /></button>
             : <button className="send-button" type="submit" aria-label={copy.send} title={modelReady ? copy.send : copy.modelNotConfigured} disabled={busy || !draft.trim() || !modelReady}><ArrowUp size={19} strokeWidth={2} /></button>}
         </div>
@@ -492,6 +478,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
   const [notice, setNotice] = useState(null);
   const [revision, setRevision] = useState(0);
   const inputRef = useRef(null);
+  const drawerTrigger = useRef(null);
   const bottomRef = useRef(null);
   const followChat = useRef(true);
   const selection = useRef(0);
@@ -840,8 +827,9 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
           <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{notificationsOpen ? alertsCopy.title : projectsOpen ? projectCopy[locale].title : automationOpen ? automationCopy[locale].title : capabilitiesOpen ? skillCopy.title : current?.title ?? newProject?.name ?? copy.newTaskTitle}</strong></div>
           {chatScreen && project && <span className="topbar-working-dir" title={`${project.name} · ${chosenWorkDir || runCopy.root}`}>
             {project.name} · {chosenWorkDir || runCopy.root}</span>}
-          <button type="button" className="icon-button" aria-label={runCopy.panel} title={runCopy.panel} aria-expanded={drawer.open}
-            onClick={() => drawer.open ? closeArtifact() : setDrawer({ open: true, selection: null })}><PanelRightOpen size={18} /></button>
+          {!drawer.open && <button ref={drawerTrigger} type="button" className="icon-button" aria-label={runCopy.panel}
+            title={runCopy.panel} aria-expanded={false} onClick={() => setDrawer({ open: true, selection: null })}>
+            <PanelRightOpen size={18} /></button>}
           <button type="button" className="icon-button" aria-label={copy.files} title={copy.files} onClick={() => setFilesOpen(true)}><FolderOpen size={18} /></button>
           <LanguageToggle copy={copy} onToggle={toggleLanguage} />
           <button type="button" className="icon-button" aria-label={copy.signOut} title={copy.signOut} onClick={signOut}><LogOut size={18} /></button>
@@ -942,7 +930,10 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
         choosing={chatScreen && drawer.choosing} busy={busy}
         generation={`${activeRun?.id ?? ""}/${activeRun?.approval?.id ?? ""}/${activeRun?.approvalDecision ?? ""}/${revision}`}
         selection={drawer.selection} setSelection={(value) => setDrawer((state) => ({ ...state, selection: value, choosing: false }))}
-        onClose={closeArtifact} onReview={() => { closeArtifact(); showProjects(current?.id); }}
+        onClose={() => {
+          closeArtifact();
+          requestAnimationFrame(() => { if (document.activeElement === document.body) drawerTrigger.current?.focus(); });
+        }} onReview={() => { closeArtifact(); showProjects(current?.id); }}
         onChoose={chatScreen && !current?.automationRunId ? (path) => { setWorkDir(path); setDrawer({ open: true, selection: null }); } : null}
         onUse={automationOpen && chatSandbox ? (file) => {
           setAutomationInput(file);

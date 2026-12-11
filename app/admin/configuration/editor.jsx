@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { controlledTools } from "../../../src/config/options.js";
 import { models } from "../../../src/agent-runtime/model-options.js";
+import WorkbenchPicker, { WorkbenchPickerField } from "../../workbench-picker.jsx";
 
 const names = { qwen: "Qwen", deepseek: "DeepSeek", glm: "GLM", web: "网页搜索与读取", skills: "工作区 Skill",
   context7: "Context7 MCP", feishu: "飞书通知" };
@@ -45,14 +46,13 @@ function SearchField({ label, value, onChange }) {
 }
 
 function CapabilitySetting({ name, draft, changeSetting, state, workspace }) {
-  return <label className="admin-policy-row">
+  return <div className="admin-policy-row">
     <span>{names[name] ?? name}{workspace && <small>平台{state.platform.capabilities[name] ? "启用" : "停用"}</small>}</span>
-    <select value={draft.capabilities?.[name] === undefined ? "inherit" : Number(draft.capabilities[name])}
-      onChange={(event) => changeSetting("capabilities", name, event.target.value === "inherit" ? undefined : event.target.value === "1")}>
-      {workspace ? <option value="inherit">继承平台</option> : <option value="1">启用</option>}
-      <option value="0">停用</option>
-    </select>
-  </label>;
+    <WorkbenchPicker label={names[name] ?? name} value={draft.capabilities?.[name] === undefined ? "inherit" : String(Number(draft.capabilities[name]))}
+      onChange={(value) => changeSetting("capabilities", name, value === "inherit" ? undefined : value === "1")}
+      options={[workspace ? { value: "inherit", label: "继承平台" } : { value: "1", label: "启用" },
+        { value: "0", label: "停用" }]} />
+  </div>;
 }
 
 function ModelPanel({ draft, change, state, workspace, credentials, query, setQuery }) {
@@ -68,11 +68,14 @@ function ModelPanel({ draft, change, state, workspace, credentials, query, setQu
 
   return <>
     <div className="admin-resource-filters">
-      <label>默认模型<select value={draft.defaultModel ?? ""} onChange={(event) => change({ ...draft, defaultModel: event.target.value || undefined })}>
-        {workspace && <option value="">继承平台默认</option>}
-        {!workspace && !modelSelection.length && <option value="" disabled>先启用模型</option>}
-        {modelSelection.filter((model) => choices.includes(model)).map((model) => <option key={model} value={model}>{names[model] ?? model}</option>)}
-      </select><small className="admin-config-current">当前生效 · {names[state.effective.defaultModel] ?? state.effective.defaultModel ?? "未启用"}</small></label>
+      <WorkbenchPickerField label="默认模型" value={draft.defaultModel ?? ""} onChange={(value) => change({ ...draft, defaultModel: value || undefined })}
+        options={[
+          ...(workspace ? [{ value: "", label: "继承平台默认" }] : []),
+          ...(!workspace && !modelSelection.length ? [{ value: "", label: "先启用模型", disabled: true }] : []),
+          ...modelSelection.filter((model) => choices.includes(model)).map((model) => ({ value: model, label: names[model] ?? model })),
+        ]}>
+        <small className="admin-config-current">当前生效 · {names[state.effective.defaultModel] ?? state.effective.defaultModel ?? "未启用"}</small>
+      </WorkbenchPickerField>
       <SearchField label="搜索模型" value={query} onChange={setQuery} />
     </div>
     {workspace && <label className="admin-check admin-inherit-models"><input type="checkbox" checked={draft.models === undefined}
@@ -109,15 +112,15 @@ function SkillPanel({ draft, changeSetting, state, workspace, query, setQuery })
     {workspace && <>
       <ul className="admin-resource-list" aria-label="Skill 列表">
         {visible.map(([name, versions]) => <li className="admin-resource" key={name}>
-          <label className="admin-policy-row">
+          <div className="admin-policy-row">
             <span>{name}<small>固定版本</small></span>
-            <select aria-label={`${name} 版本`} value={draft.skillPins?.[name] === false ? "disabled" : draft.skillPins?.[name] ?? "inherit"}
-              onChange={(event) => changeSetting("skillPins", name,
-                event.target.value === "inherit" ? undefined : event.target.value === "disabled" ? false : event.target.value)}>
-              <option value="inherit">工作台选择 / 自动匹配</option><option value="disabled">停用</option>
-              {versions.map(({ id, version }) => <option key={id} value={id}>{version}</option>)}
-            </select>
-          </label>
+            <WorkbenchPicker label={`${name} 版本`} value={draft.skillPins?.[name] === false ? "disabled" : draft.skillPins?.[name] ?? "inherit"}
+              onChange={(value) => changeSetting("skillPins", name, value === "inherit" ? undefined : value === "disabled" ? false : value)}
+              options={[
+                { value: "inherit", label: "工作台选择 / 自动匹配" }, { value: "disabled", label: "停用" },
+                ...versions.map(({ id, version }) => ({ value: id, label: version })),
+              ]} />
+          </div>
         </li>)}
       </ul>
       {!visible.length && <p className="admin-config-empty">{query.trim() ? "没有匹配的 Skill。" : "此工作区尚未导入 Skill。"}</p>}
@@ -129,18 +132,16 @@ function ApprovalPanel({ draft, changeSetting, state, workspace }) {
   return <div className="admin-resource-list">
     <section className="admin-resource"><CapabilitySetting name="web" {...{ draft, changeSetting, state, workspace }} /></section>
     <section className="admin-resource" aria-label="工具审批规则">
-      {controlledTools.map((name) => <label className="admin-policy-row" key={name}>
+      {controlledTools.map((name) => <div className="admin-policy-row" key={name}>
         <span className="admin-id">{name}{workspace && <small>平台最低要求 · {levels[state.platform.tools[name]]}</small>}</span>
-        <select value={draft.tools?.[name] ?? "inherit"} onChange={(event) => changeSetting("tools", name,
-          event.target.value === "inherit" ? undefined : Number(event.target.value))}>
-          {workspace && <option value="inherit">继承平台</option>}
-          {levels.map((label, level) => {
-            const minimum = workspace ? state.platform.tools[name] : 0;
-            return (level >= minimum || draft.tools?.[name] === level) &&
-              <option key={level} value={level} disabled={level < minimum}>{label}</option>;
-          })}
-        </select>
-      </label>)}
+        <WorkbenchPicker label={name} value={draft.tools?.[name] ?? "inherit"}
+          onChange={(value) => changeSetting("tools", name, value === "inherit" ? undefined : value)}
+          options={[
+            ...(workspace ? [{ value: "inherit", label: "继承平台" }] : []),
+            ...levels.map((label, value) => ({ value, label, disabled: Boolean(workspace && value < state.platform.tools[name]) }))
+              .filter(({ value, disabled }) => !disabled || draft.tools?.[name] === value),
+          ]} />
+      </div>)}
     </section>
   </div>;
 }
@@ -339,10 +340,9 @@ function CredentialEditor({ workspace, kind, status }) {
     <summary aria-label={`${names[kind] ?? kind} 凭据，${bindingStatus}`}><strong>凭据</strong><span>{bindingStatus}</span></summary>
     {status.revision && <p className="admin-id">版本 {status.revision}</p>}
     <form method="post" className="admin-credential-form" onSubmit={update}>
-      <label>操作<select value={action} onChange={(event) => { setAction(event.target.value); setNotice(""); }} disabled={busy}>
-        {(status.configured ? ["rotate", status.enabled ? "disable" : "enable", "revoke"] : ["bind"]).map((option) =>
-          <option key={option} value={option}>{labels[option]}</option>)}
-      </select></label>
+      <WorkbenchPickerField label="操作" value={action} onChange={(value) => { setAction(value); setNotice(""); }} disabled={busy}
+        options={(status.configured ? ["rotate", status.enabled ? "disable" : "enable", "revoke"] : ["bind"])
+          .map((value) => ({ value, label: labels[value] }))} />
       {needsSecret && <label>{kind === "feishu" ? "飞书 Webhook 地址" : "API Key"}
         <input key={action} type="password" name="credential" required maxLength={512} autoComplete="new-password" disabled={busy} /></label>}
       {needsSecret && kind === "feishu" && <label>签名密钥（可选）<input type="password" name="secret" maxLength={512} autoComplete="new-password" disabled={busy} /></label>}
