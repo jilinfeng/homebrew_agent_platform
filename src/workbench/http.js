@@ -1,9 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { authentication, workbenchOrigins } from "./auth.js";
-import { activeStatuses, eventsPage, RequestError } from "./chats.js";
-import { InvalidFile } from "./files.js";
-import { databaseScope, withDatabaseScope } from "./database.js";
-import { automationRole, resolveWorkspace } from "./members.js";
+import { activeStatuses, eventsPage } from "./chat/chats.js";
+import { RequestError } from "./request.js";
+import { InvalidFile } from "./workspaces/files.js";
+import { databaseScope, withDatabaseScope } from "../database/client.js";
+import { automationRole, resolveWorkspace } from "./workspaces/members.js";
 
 export function requireManager(scope = databaseScope()) {
   if (!automationRole(scope)) throw new RequestError("forbidden", 403);

@@ -9,7 +9,7 @@ import {
   SettingsManager,
   stripFrontmatter,
 } from "@earendil-works/pi-coding-agent";
-import { defaultThinkingLevels } from "./thinking.js";
+import { defaultThinkingLevels } from "./model-options.js";
 
 const glmEndpoints = {
   coding: "https://api.z.ai/api/coding/paas/v4",

@@ -58,11 +58,13 @@ docker compose --profile web up --build -d
 | 目录 | 职责 |
 | --- | --- |
 | [`app/`](../app/) | Next.js 页面和 HTTP API 路由。 |
-| [`src/workbench/`](../src/workbench/) | 登录、工作区成员、聊天记录与流式事件、工作区文件、产物预览与下载、数据库初始化。 |
+| [`src/workbench/`](../src/workbench/) | 登录和 HTTP 请求入口。聊天、产物和工作区分别放在 `chat/`、`artifacts/` 和 `workspaces/`。 |
 | [`src/orchestrator/`](../src/orchestrator/) | 后台 Worker 入口，领取和执行聊天任务，启动自动化任务消费者。 |
-| [`src/agent-runtime/`](../src/agent-runtime/) | Pi 会话、模型配置、联网工具和运行时冒烟检查。 |
+| [`src/agent-runtime/`](../src/agent-runtime/) | Pi 会话、模型选项、用量统计和 `web/` 联网工具。 |
 | [`src/automations/`](../src/automations/) | 定时任务、队列、后台简报和报告发布。 |
 | [`src/capabilities/`](../src/capabilities/) | 工作区技能、记忆、MCP 连接器和脚本能力。 |
+| [`src/database/`](../src/database/) | PostgreSQL 连接与事务、数据库初始化和 `migrations/` 下的 SQL。迁移编号独立于文件路径。 |
+| [`scripts/`](../scripts/) | 开发冒烟和数据库升级验收入口。 |
 | [`sandbox/`](../sandbox/) | Linux 脚本沙箱和宿主机运行器。 |
 
 ## 开发与文档

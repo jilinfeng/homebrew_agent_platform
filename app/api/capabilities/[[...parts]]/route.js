@@ -1,4 +1,4 @@
-import { RequestError, uuid } from "../../../../src/workbench/chats.js";
+import { RequestError, uuid } from "../../../../src/workbench/request.js";
 import { json, requestJson, requireManager, workbenchHandler } from "../../../../src/workbench/http.js";
 import { importSkill, listSkills, skillAttachment, toggleSkill } from "../../../../src/capabilities/skills.js";
 import { deleteMemory, listMemories, saveMemory } from "../../../../src/capabilities/memory.js";

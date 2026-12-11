@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { database } from "../src/workbench/database.js";
+import { database } from "../src/database/client.js";
 import { checkContext7, configureContext7, needsContext7 } from "../src/capabilities/mcp.js";
 import { checkRunTools, runCapabilities } from "../src/capabilities/run-capabilities.js";
 import { matchesPhrase, selectSkill } from "../src/capabilities/skills.js";

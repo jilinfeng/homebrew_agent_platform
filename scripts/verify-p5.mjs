@@ -221,7 +221,7 @@ await member("owner-b", b.workspaceId, "dual-a", "remove");
 
 const workerEnv = { ...process.env, PGUSER: "workbench_worker", PGPASSWORD: WORKBENCH_WORKER_DB_PASSWORD };
 const dispatch = spawn(process.execPath, ["--input-type=module", "-e", `
-  import { rawDatabase } from "./src/workbench/database.js";
+  import { rawDatabase } from "./src/database/client.js";
   import { automationBoss } from "./src/automations/queue.js";
   import { dispatchCronTasks } from "./src/automations/tasks.js";
   const queue = await automationBoss().start();
