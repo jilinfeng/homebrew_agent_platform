@@ -70,6 +70,9 @@ export async function testProjects({ http, json, chat, chatRun, eventually, owne
     await merge(tracked, a.id, "preview", {}, 409);
     await http("/api/workbench/runs/" + writing.runId + "/cancel", { ...ownerA, data: {} });
     await eventually(() => chatRun(writing, ownerA), ({ status }) => status === "cancelled");
+    assert.equal(await get(tracked, "cancelled.txt", a.id), "saved before cancellation");
+    const draft = await json(projectURL(tracked) + "?session=" + a.id, ownerA);
+    assert(draft.files.includes("cancelled.txt"));
     await open(tracked, [read("cancelled.txt", "saved before cancellation"), run("rm cancelled.txt")], a.id);
   } finally {
     if (peer.exitCode === null && peer.signalCode === null) {

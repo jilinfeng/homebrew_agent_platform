@@ -30,16 +30,19 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 async function claim(client) {
   const { rows } = await client.query("SELECT * FROM workbench_scope.chat_candidates()");
   for (const candidate of rows) {
-    const lock = await client.query("SELECT pg_try_advisory_lock(hashtextextended($1, 1571)) AS held", [candidate.session_id]);
-    if (!lock.rows[0].held) continue;
-    const query = await transaction(client, (connection) => connection.query(`
-      SELECT r.*, s.session_file, s.project_id, workbench_scope.sandbox_tenant() AS tenant_id,
-        workbench_scope.run_allowed(r.actor_id) AS allowed
-      FROM p1_runs r JOIN p1_sessions s ON s.id = r.session_id
-      WHERE r.session_id = $1 AND r.status IN ('queued', 'running')`, [candidate.session_id]),
-    { workspaceId: candidate.workspace_id });
-    if (query.rowCount) return query.rows[0];
-    await unlock(client, candidate.session_id);
+    const run = await transaction(client, async (connection) => {
+      const { rows: [candidateRun] } = await connection.query(`
+        SELECT r.*, s.session_file, s.project_id, workbench_scope.sandbox_tenant() AS tenant_id,
+          workbench_scope.run_allowed(r.actor_id) AS allowed
+        FROM p1_runs r JOIN p1_sessions s ON s.id = r.session_id
+        WHERE r.session_id = $1 AND r.status IN ('queued', 'running')
+        FOR UPDATE OF r SKIP LOCKED`, [candidate.session_id]);
+      if (!candidateRun) return null;
+      const { rows: [{ held }] } = await connection.query(
+        "SELECT pg_try_advisory_lock(hashtextextended($1, 1571)) AS held", [candidate.session_id]);
+      return held ? candidateRun : null;
+    }, { workspaceId: candidate.workspace_id });
+    if (run) return run;
   }
   return null;
 }
@@ -48,11 +51,7 @@ async function unlock(client, id) {
   await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 1571))", [id]);
 }
 
-function terminal(client, id, status, error, usage) {
-  return appendRunEvent(client, id, { status, error, usage }, { status, error });
-}
-
-async function publishReply(client, run, delivery) {
+async function publishReply(client, run, delivery, finish) {
   const expired = delivery.expiresAt && Date.now() >= delivery.expiresAt;
   const staged = new Map();
   for (const { id, name, content, sha256, size } of expired ? [] : delivery.files) {
@@ -69,15 +68,15 @@ async function publishReply(client, run, delivery) {
     await connection.query("UPDATE p1_runs SET artifact_delivery = NULL WHERE id = $1", [run.id]);
     await connection.query("DELETE FROM p5_chat_artifact_staging WHERE run_id = $1", [run.id]);
     if (state.stop || expired) {
-      await terminal(connection, run.id, state.stop ? "cancelled" : "failed",
-        state.stop ? "stopped" : "artifactDeliveryExpired", delivery.usage);
+      await finish(connection, { status: state.stop ? "cancelled" : "failed",
+        error: state.stop ? "stopped" : "artifactDeliveryExpired", usage: delivery.usage });
       return false;
     }
     if (delivery.sessionFile) {
       await connection.query("UPDATE p1_sessions SET session_file = $2 WHERE id = $1", [run.session_id, delivery.sessionFile]);
     }
     const artifacts = await commitArtifacts(connection, run, staged);
-    await appendRunEvent(connection, run.id, { status: "completed", artifacts, usage: delivery.usage }, { status: "completed" });
+    await finish(connection, { status: "completed", artifacts, usage: delivery.usage });
     return true;
   });
   if (completed && delivery.sessionFile && run.session_file) {
@@ -93,12 +92,19 @@ async function cleanHostStaging(run, needed) {
   if (needed) await cleanupChatSandbox(run).catch(() => console.error("Sandbox staging cleanup deferred", run.id));
 }
 
-async function runJob(lock, run) {
+async function runJob(lock, run, releaseSession) {
   const client = scopedLockedConnection(lock);
+  async function finish(connection, event) {
+    await appendRunEvent(connection, run.id, event, { status: event.status, error: event.error });
+    // The sandbox has stopped. Release before committing the status so a reader
+    // that sees the terminal event can already lock the draft. Claimants check
+    // the run row before taking the session lock, skipping rows in this transaction.
+    await releaseSession();
+  }
   const closed = (run.status === "running" || run.artifact_delivery) && await closeChatSandbox(client, run.id);
   if (run.artifact_delivery) {
     if (!stopping.signal.aborted) {
-      await publishReply(client, run, run.artifact_delivery);
+      await publishReply(client, run, run.artifact_delivery, finish);
       await cleanHostStaging(run, closed || run.artifact_delivery.sandbox);
     }
     return;
@@ -114,7 +120,7 @@ async function runJob(lock, run) {
       await transaction(client, async (connection) => {
         await connection.query("UPDATE p1_runs SET approval=NULL, approval_decision=NULL, approval_executing=false WHERE id=$1", [run.id]);
         await connection.query("DELETE FROM p5_chat_artifact_staging WHERE run_id=$1", [run.id]);
-        await terminal(connection, run.id, error === "approvalOutcomeUnknown" ? "failed" : "cancelled", error, checkpoint.saved.usage);
+        await finish(connection, { status: error === "approvalOutcomeUnknown" ? "failed" : "cancelled", error, usage: checkpoint.saved.usage });
       });
       await cleanHostStaging(run, checkpoint.saved.sandbox);
       await rm(join(root, "pi", run.workspace_id, run.session_id, run.id), { recursive: true, force: true });
@@ -125,7 +131,7 @@ async function runJob(lock, run) {
   if (run.status === "running" && !checkpoint) {
     const files = await stagedChatFiles(client, run.id);
     if (files.length && !stopping.signal.aborted) {
-      await publishReply(client, run, { files, expiresAt: +files[0].staged_at + artifactRecoveryWindow });
+      await publishReply(client, run, { files, expiresAt: +files[0].staged_at + artifactRecoveryWindow }, finish);
       await cleanHostStaging(run, true);
       return;
     }
@@ -133,14 +139,14 @@ async function runJob(lock, run) {
     await clearInterruptedArtifacts(run);
     await cleanHostStaging(run, closed);
   }
-  if (run.cancel_requested || !run.allowed) return terminal(client, run.id, "cancelled", "stopped");
+  if (run.cancel_requested || !run.allowed) return transaction(client, (connection) => finish(connection, { status: "cancelled", error: "stopped" }));
   if ((run.status === "running" && !checkpoint) || stopping.signal.aborted) {
-    return terminal(client, run.id, "failed", "interrupted");
+    return transaction(client, (connection) => finish(connection, { status: "failed", error: "interrupted" }));
   }
   const started = await appendRunEvent(client, run.id, { status: "running" }, {
     status: "running", requireActiveActor: true,
   });
-  if (!started) return terminal(client, run.id, "cancelled", "stopped");
+  if (!started) return transaction(client, (connection) => finish(connection, { status: "cancelled", error: "stopped" }));
 
   const runDir = join(root, "pi", run.workspace_id, run.session_id, run.id);
   const previous = run.session_file ? join(root, run.session_file) : null;
@@ -391,7 +397,7 @@ async function runJob(lock, run) {
       await connection.query("DELETE FROM p5_chat_artifact_staging WHERE run_id = $1", [run.id]);
       if (checkpoint) await connection.query("UPDATE p1_runs SET approval=NULL, approval_decision=NULL, approval_executing=false WHERE id=$1", [run.id]);
       const status = failure === "stopped" ? "cancelled" : "failed";
-      await terminal(connection, run.id, status, executing ? "approvalOutcomeUnknown" : failure, stats);
+      await finish(connection, { status, error: executing ? "approvalOutcomeUnknown" : failure, usage: stats });
     });
     await cleanHostStaging(run, closed || checkpoint?.saved.sandbox);
     await rm(runDir, { recursive: true, force: true });
@@ -417,7 +423,7 @@ async function runJob(lock, run) {
   // Commit the exact reply payload before writing files so a restart can finish without rerunning the model.
   await client.query("UPDATE p1_runs SET artifact_delivery = $2 WHERE id = $1", [run.id, JSON.stringify(delivery)]);
   const released = await closeChatSandbox(client, run.id);
-  await publishReply(client, run, delivery);
+  await publishReply(client, run, delivery, finish);
   await cleanHostStaging(run, released);
 }
 
@@ -428,13 +434,22 @@ try {
   while (!stopping.signal.aborted) {
     let client;
     let run;
+    let sessionLocked = false;
     let fatal;
+    const releaseSession = async () => {
+      if (!sessionLocked) return;
+      await unlock(client, run.session_id);
+      sessionLocked = false;
+    };
     const onError = (error) => { fatal = error; };
     try {
       client = await pool.connect();
       client.on("error", onError);
       run = await claim(client);
-      if (run) await withDatabaseScope({ workspaceId: run.workspace_id }, () => runJob(client, run));
+      if (run) {
+        sessionLocked = true;
+        await withDatabaseScope({ workspaceId: run.workspace_id }, () => runJob(client, run, releaseSession));
+      }
     } catch (error) {
       console.error("Worker cycle failed", error.code || error.name);
       fatal ??= error;
@@ -442,7 +457,7 @@ try {
     } finally {
       if (client) {
         try {
-          if (run && !fatal) await unlock(client, run.session_id);
+          if (!fatal) await releaseSession();
         } catch (error) {
           fatal = error;
         } finally {
