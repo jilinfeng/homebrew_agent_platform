@@ -61,7 +61,7 @@ export function modelProfile(name, env = process.env, thinkingLevel) {
 
 export async function createWorker({
   profile, runDir, tools = [], extensionFactories = [], extensionTools = [], observeRequest, observeUsage,
-  smokeContext = true, workspaceSkill,
+  smokeContext = true, workspaceSkill, usageMeter,
   systemPrompt = "You are a smoke-test assistant. Follow the user's exact tool and response instructions.",
 }) {
   if (!profile.apiKey) {
@@ -104,6 +104,20 @@ export async function createWorker({
     }],
   });
   await runtime.setRuntimeApiKey(profile.provider, profile.apiKey);
+  if (usageMeter || profile.authorize) {
+    for (const name of ["stream", "streamSimple"]) {
+      const stream = runtime[name].bind(runtime);
+      runtime[name] = usageMeter ? (model, context, options) => usageMeter.modelStream(stream, model, context, options, profile.authorize)
+        : (model, context, options) => stream(model, context, {
+        ...options,
+        async transformHeaders(headers) {
+          const transformed = await options?.transformHeaders?.(headers) ?? headers;
+          await profile.authorize();
+          return transformed;
+        },
+      });
+    }
+  }
   const model = runtime.getModel(profile.provider, profile.id);
 
   const settings = SettingsManager.inMemory({
@@ -122,6 +136,13 @@ export async function createWorker({
     ].join("\n"), { mode: 0o600 });
   }
 
+  let activeManager;
+  const factories = usageMeter ? extensionFactories.map((factory) => (pi) => factory(new Proxy(pi, {
+    get(target, property, receiver) {
+      if (property !== "registerTool") return Reflect.get(target, property, receiver);
+      return (definition) => target.registerTool(usageMeter.wrapTool(definition, () => activeManager));
+    },
+  }))) : extensionFactories;
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
@@ -146,7 +167,7 @@ export async function createWorker({
         }),
       ].join("\n\n");
     } : undefined,
-    extensionFactories: [...extensionFactories, ...(observeUsage ? [(pi) => {
+    extensionFactories: [...factories, ...(observeUsage ? [(pi) => {
       pi.on("provider_stream_event", ({ data }) => {
         const usage = data?.usage ?? data?.choices?.[0]?.usage;
         if (usage) observeUsage(usage);
@@ -178,6 +199,7 @@ export async function createWorker({
       const manager = sessionFile
         ? SessionManager.open(sessionFile, sessionDir, cwd)
         : SessionManager.create(cwd, sessionDir);
+      activeManager = manager;
       for (const { prompt, answer } of previousTurns) {
         const timestamp = Date.now();
         manager.appendMessage({ role: "user", content: prompt, timestamp });

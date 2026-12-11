@@ -36,3 +36,17 @@ export function collectTurnUsage() {
     },
   };
 }
+
+// Sum active execution segments; waiting for a human consumes no run time or tokens.
+export function combineTurnUsage(previous, current) {
+  if (!previous) return current;
+  const durationMs = previous.durationMs + current.durationMs;
+  if (!previous.totalTokens && !current.totalTokens) return { durationMs };
+  const totals = { durationMs, partial: Boolean(previous.partial || current.partial) };
+  for (const key of ["input", "output", "totalTokens", "reasoning"]) {
+    totals[key] = (previous[key] ?? 0) + (current[key] ?? 0);
+  }
+  totals.cacheRead = previous.cacheRead === null || current.cacheRead === null ? null :
+    (previous.cacheRead ?? 0) + (current.cacheRead ?? 0);
+  return totals;
+}

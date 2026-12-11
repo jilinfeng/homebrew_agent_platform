@@ -37,8 +37,8 @@ ALTER TABLE p5_projects ENABLE ROW LEVEL SECURITY;
 CREATE POLICY p5_project_worker ON p5_projects FOR SELECT TO workbench_worker
   USING (workspace_id = (SELECT workbench_scope.workspace()));
 CREATE POLICY p5_project_web ON p5_projects TO workbench_web
-  USING (workspace_id = (SELECT workbench_scope.workspace()) AND (SELECT workbench_scope.actor_role()) IS NOT NULL)
-  WITH CHECK (workspace_id = (SELECT workbench_scope.workspace()) AND (SELECT workbench_scope.actor_role()) IS NOT NULL);
+  USING (workspace_id = (SELECT workbench_scope.workspace()) AND workspace_id = (SELECT workbench_scope.user_workspace()))
+  WITH CHECK (workspace_id = (SELECT workbench_scope.workspace()) AND workspace_id = (SELECT workbench_scope.user_workspace()));
 GRANT SELECT, INSERT ON p5_projects TO workbench_web;
 GRANT SELECT ON p5_projects TO workbench_worker;
 
@@ -47,11 +47,3 @@ CREATE POLICY p5_staging_worker ON p5_chat_artifact_staging TO workbench_worker
   USING (workspace_id = (SELECT workbench_scope.workspace()))
   WITH CHECK (workspace_id = (SELECT workbench_scope.workspace()));
 GRANT SELECT, INSERT, DELETE ON p5_chat_artifact_staging TO workbench_worker;
-
--- Host paths are derived from IDs, never from a tool call.
-CREATE FUNCTION workbench_scope.sandbox_tenant() RETURNS uuid
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
-  SELECT tenant_id FROM public.p1_workspaces WHERE id = workbench_scope.workspace()
-$$;
-REVOKE EXECUTE ON FUNCTION workbench_scope.sandbox_tenant() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION workbench_scope.sandbox_tenant() TO workbench_worker, workbench_web;

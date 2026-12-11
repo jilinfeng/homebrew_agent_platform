@@ -1,5 +1,7 @@
 # Agent工作台执行计划
 
+本文保留首版规划和当时的技术决策。当前功能与使用手册见 [文档首页](../README.md)。
+
 采用 `@earendil-works/pi-coding-agent` 作为 Agent 运行内核。任务由提示词和标准 `SKILL.md` 驱动。工作台负责模型配置、用户和工作区、运行记录、后台调度及文件权限。首版在指定部署机上运行，支持电脑和手机访问，数据结构从第一天保留租户归属。
 
 # 项目背景与需求
@@ -61,7 +63,7 @@
 
 # 分期执行与验收
 
-P0 的 Worker 和 x86 部署条件、P1 的工作台聊天链路，以及 P2 的后台运行和每日简报已通过功能验收。P3 的技能、只读 Context7、跨会话记忆和登记脚本已在本地及临时 x86 环境验收。个人版发布和目标环境复验安排在 P4。 [分阶段执行清单](分阶段执行清单.md) · [P0 验收记录](../archive/p0-validation.md) · [P1 验收记录](../archive/p1-validation.md) · [P2 验收记录](../archive/p2-validation.md) · [P3 验收记录](../working/p3-capabilities.md)
+P0 的 Worker 和 x86 部署条件、P1 的工作台聊天链路，以及 P2 的后台运行和每日简报已通过功能验收。P3 的技能、只读 Context7、跨会话记忆和登记脚本已在本地及临时 x86 环境验收。个人版发布和目标环境复验安排在 P4。 [分阶段执行清单](分阶段执行清单.md) · [P0 验收记录](p0-validation.md) · [P1 验收记录](p1-validation.md) · [P2 验收记录](p2-validation.md) · [P3 验收记录](../working/p3-capabilities.md)
 
 | 阶段 | 交付物 | 验收门槛 |
 | --- | --- | --- |

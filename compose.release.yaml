@@ -9,6 +9,8 @@ services:
     pull_policy: never
   worker:
     image: ${WORKBENCH_RELEASE_IMAGE:?Set the release image prefix}-workbench:${WORKBENCH_RELEASE_TAG:?Set the release tag}
+  monitor:
+    image: ${WORKBENCH_RELEASE_IMAGE:?Set the release image prefix}-workbench:${WORKBENCH_RELEASE_TAG:?Set the release tag}
   web:
     restart: unless-stopped
     build: !reset null

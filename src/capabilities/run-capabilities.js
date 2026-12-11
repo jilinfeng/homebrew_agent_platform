@@ -3,11 +3,12 @@ import { recallMemories } from "./memory.js";
 import { context7Extension, needsContext7 } from "./mcp.js";
 import { attachmentTools, selectSkill } from "./skills.js";
 
-export async function runCapabilities(workspaceId, topic, versionId) {
+export async function runCapabilities(workspaceId, topic, versionId, config, snapshot) {
   const [skill, memories, mcp] = await Promise.all([
-    selectSkill(workspaceId, topic, versionId),
+    snapshot && !snapshot.skillVersion ? undefined : selectSkill(workspaceId, topic, snapshot?.skillVersion ?? versionId, config),
     recallMemories(workspaceId, topic),
-    needsContext7(topic) ? context7Extension(workspaceId) : {},
+    needsContext7(topic) && (!config || config.capabilities.context7) && (!snapshot || snapshot.context7Credential)
+      ? context7Extension(workspaceId, config, snapshot?.context7Credential) : {},
   ]);
   const sections = [];
   if (memories.length) {
@@ -16,12 +17,13 @@ export async function runCapabilities(workspaceId, topic, versionId) {
       JSON.stringify(memories),
     );
   }
-  const tools = attachmentTools(workspaceId, skill);
+  const tools = attachmentTools(workspaceId, skill, config);
   return {
     skill, tools,
     extensions: mcp.factory ? [createToolSearchExtension(), mcp.factory] : [],
     extensionTools: mcp.factory ? ["tool_search"] : [],
     mcpNames: mcp.names ?? [],
+    context7Credential: mcp.revision,
     prompt: sections.join("\n\n"),
   };
 }

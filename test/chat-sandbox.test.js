@@ -23,11 +23,10 @@ test("a Pi session with an unavailable sandbox cannot fall back to built-in file
   const marker = join(root, "marker.txt");
   await writeFile(marker, "outside scope");
   const tools = chatSandboxTools({
-    run: { id: randomUUID(), workspace_id: randomUUID(), workspace_writes: false },
+    run: { id: randomUUID(), workspace_id: randomUUID() },
     client: { query: async () => ({ rows: [{ allowed: true }] }) },
     signal: new AbortController().signal,
   });
-  assert(!tools.some(({ name }) => name === "save_workspace_file"));
   const worker = await createWorker({
     runDir: root, profile: modelProfile("qwen", {}), tools,
   });
@@ -37,6 +36,7 @@ test("a Pi session with an unavailable sandbox cannot fall back to built-in file
     for (const tool of tools) assert.equal(session.getToolDefinition(tool.name), tool);
     await assert.rejects(session.getToolDefinition("read").execute("read", { name: marker }), /chatSandboxUnavailable/);
     await assert.rejects(session.getToolDefinition("bash").execute("bash", { command: "printf 'sandbox only'" }), /chatSandboxUnavailable/);
+    await assert.rejects(session.getToolDefinition("save_workspace_file").execute("save", { path: "draft.txt", name: "draft.txt" }), /chatSandboxUnavailable/);
     assert.equal(await readFile(marker, "utf8"), "outside scope");
   } finally {
     session.dispose();

@@ -5,9 +5,10 @@ x-sandbox: &sandbox
   user: "1000:1000"
   network_mode: none
   cap_drop: [ALL]
-  pids_limit: 64
-  mem_limit: 256m
-  cpus: "1.0"
+  pids_limit: ${P3_RUN_PIDS:-64}
+  mem_limit: ${P3_RUN_MEMORY:-256m}
+  memswap_limit: ${P3_RUN_MEMORY:-256m}
+  cpus: "${P3_RUN_CPUS:-1.0}"
   logging:
     driver: none
   volumes:

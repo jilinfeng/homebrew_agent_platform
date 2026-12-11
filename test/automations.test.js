@@ -8,7 +8,7 @@ import { database } from "../src/database/client.js";
 import { automationBoss } from "../src/automations/queue.js";
 import { cronOccurrence, crossedCronMinute } from "../src/automations/cron.js";
 import { commitArtifacts } from "../src/workbench/artifacts/artifacts.js";
-import { briefingArtifact, preparedAutomationArtifacts, reportDigest, stageAutomationArtifacts } from "../src/automations/reports.js";
+import { briefingArtifact, preparedAutomationArtifacts, stageAutomationArtifacts } from "../src/automations/reports.js";
 import { runCapabilities } from "../src/capabilities/run-capabilities.js";
 import { encryptCredential } from "../src/capabilities/credentials.js";
 
@@ -46,23 +46,26 @@ test("briefing redelivery preserves one immutable Markdown artifact per run", as
   });
   const run = { id: randomUUID(), workspace_id: randomUUID() };
   const markdown = "# 每日简报\n\n同一次运行。\n";
-  const legacy = { ...run, report: markdown, report_sha256: reportDigest(markdown) };
   const files = [briefingArtifact(run, markdown)];
   const staged = stageAutomationArtifacts(run, files);
   const [[name, { id }]] = staged;
   const directory = join(root, run.workspace_id, "automation", run.id);
   const path = join(directory, id);
-  const client = { query: async () => { throw new Error("database write interrupted"); } };
+  const quotaQueries = async () => ({ rows: [{ limits: {} }] });
+  const client = { query: async (sql) => {
+    if (sql.includes("INSERT INTO artifacts")) throw new Error("database write interrupted");
+    return quotaQueries();
+  } };
   await assert.rejects(commitArtifacts(client, run, staged), /database write interrupted/);
   const original = await stat(path);
-  const recovered = await commitArtifacts({ query: async () => {} }, run, preparedAutomationArtifacts(legacy));
+  const recovered = await commitArtifacts({ query: quotaQueries }, run, preparedAutomationArtifacts({ ...run, artifact_delivery: files }));
   assert.equal(recovered[0].id, id);
   assert.deepEqual(await readdir(directory), [id]);
   assert.equal((await stat(path)).ino, original.ino);
   assert.equal(await readFile(path, "utf8"), markdown);
   const changed = stageAutomationArtifacts(run, [{ name, content: "different contents" }]);
-  await assert.rejects(commitArtifacts({ query: async () => {} }, run, changed), /mismatch/);
-  assert.throws(() => preparedAutomationArtifacts({ ...legacy, report: "modified" }), /digest/);
+  await assert.rejects(commitArtifacts({ query: quotaQueries }, run, changed), /mismatch/);
+  assert.throws(() => preparedAutomationArtifacts(run), /Invalid automation delivery/);
 });
 
 test("a briefing recovers a source from its search when the model's selected page fails", async (t) => {

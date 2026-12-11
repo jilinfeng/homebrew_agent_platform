@@ -11,7 +11,7 @@ import time
 ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 CAPACITY = 4 * 1024 * 1024
 INODES = 64
-TENANT_IMAGES = 3
+WORKSPACE_IMAGES = 3
 
 
 def checked_directory(path):
@@ -27,29 +27,31 @@ def run_command(*args):
         raise RuntimeError(f"{args[0]}: {result.stderr.strip()[:300]}")
 
 
+class StagingFull(Exception):
+    pass
+
+
 class Staging:
     def __init__(self, root):
         self.root = pathlib.Path(root)
         checked_directory(self.root)
         self.lock = threading.Lock()
 
-    def locations(self, tenant, workspace, run):
-        if not all(isinstance(value, str) and ID.fullmatch(value) for value in (tenant, workspace, run)):
+    def locations(self, workspace, run):
+        if not all(isinstance(value, str) and ID.fullmatch(value) for value in (workspace, run)):
             raise ValueError("Invalid staging identity")
-        home = self.root / tenant
-        directory = home / workspace
-        return home, directory, directory / run, directory / (run + ".ext2")
+        directory = self.root / workspace
+        return directory, directory / run, directory / (run + ".ext2")
 
-    def prepare(self, tenant, workspace, run):
-        home, directory, target, image = self.locations(tenant, workspace, run)
+    def prepare(self, workspace, run, retained=WORKSPACE_IMAGES):
+        directory, target, image = self.locations(workspace, run)
         with self.lock:
-            checked_directory(home)
             checked_directory(directory)
             if not target.is_mount():
                 checked_directory(target)
             if not image.exists():
-                if sum(1 for _ in home.glob("*/*.ext2")) >= TENANT_IMAGES:
-                    raise RuntimeError("Tenant staging capacity exhausted")
+                if sum(1 for _ in directory.glob("*.ext2")) >= retained:
+                    raise StagingFull("Workspace staging capacity exhausted")
                 with image.open("xb") as stream:
                     stream.truncate(CAPACITY)
                 try:
@@ -68,8 +70,8 @@ class Staging:
                 raise RuntimeError("Could not verify output filesystem limits")
             return target
 
-    def discard(self, tenant, workspace, run):
-        _, directory, target, image = self.locations(tenant, workspace, run)
+    def discard(self, workspace, run):
+        directory, target, image = self.locations(workspace, run)
         with self.lock:
             if target.is_mount():
                 run_command("fusermount3", "-u", str(target))
@@ -81,10 +83,10 @@ class Staging:
 
     def expired(self):
         cutoff = time.time() - 24 * 60 * 60
-        for image in self.root.glob("*/*/*.ext2"):
+        for image in self.root.glob("*/*.ext2"):
             try:
                 expired = image.stat().st_mtime < cutoff
             except FileNotFoundError:
                 continue
             if expired:
-                yield image.parent.parent.name, image.parent.name, image.stem
+                yield image.parent.name, image.stem

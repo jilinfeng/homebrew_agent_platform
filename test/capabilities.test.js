@@ -29,7 +29,7 @@ test("skill auto-selection reads metadata first and only loads the matched enabl
     assert.equal(values[0], workspaceId);
     assert.match(sql, /s\.enabled/);
     if (sql.includes("DISTINCT ON")) {
-      assert.deepEqual(values, [workspaceId]);
+      assert.deepEqual(values, [workspaceId, "{}"]);
       assert.doesNotMatch(sql, /instructions|attachments/);
       metadataReads++;
       return { rows: [manual, automatic] };
@@ -85,7 +85,7 @@ test("Pi searches for Context7 tools only on routed runs and enforces the read-o
       ciphertext = values[2];
       return { rows: [] };
     }
-    assert.deepEqual(values, [workspaceId]);
+    assert.deepEqual(values, sql.includes("DISTINCT ON") ? [workspaceId, "{}"] : [workspaceId]);
     if (!sql.includes("p3_context7")) return { rows: [] };
     connectionReads++;
     return { rows: [{ enabled, credential: ciphertext, revision: "initial" }] };

@@ -10,7 +10,7 @@ export function workbenchOrigins() {
     .filter(Boolean).map((address) => new URL(address).origin);
 }
 
-export function createAuth({ provisioning = false } = {}) {
+export function createAuth({ provisioning = false, options = {} } = {}) {
   const trustedOrigins = workbenchOrigins();
   const [baseURL] = trustedOrigins;
   const secret = process.env.BETTER_AUTH_SECRET;
@@ -22,7 +22,8 @@ export function createAuth({ provisioning = false } = {}) {
     secret,
     database: rawDatabase(),
     emailAndPassword: { enabled: true, disableSignUp: !provisioning, autoSignIn: false, minPasswordLength: 12 },
-    advanced: { useSecureCookies: new URL(baseURL).protocol === "https:" },
+    ...options,
+    advanced: { useSecureCookies: new URL(baseURL).protocol === "https:", ...options.advanced },
   });
 }
 

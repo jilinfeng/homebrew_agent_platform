@@ -18,19 +18,23 @@ import stat
 import subprocess
 import tempfile
 import time
+import unicodedata
 import uuid
-from staging import Staging, ID
+from staging import Staging, StagingFull, ID
+from project_storage import ProjectStorage
 
 ROOT = pathlib.Path(__file__).resolve().parent
 DOCKER = shutil.which("docker")
-PROTOCOL = 2
+PROTOCOL = 3
 SCRIPT = "/opt/workbench/text-summary.mjs"
 PROBE = "/opt/workbench/verify.mjs"
 CHAT = "/opt/workbench/chat.mjs"
 TOKEN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json")
 CHAT_TOKEN = re.compile(r"([0-9a-f]{32})\.([0-9a-f]{32})\.json")
-CHAT_PROTOCOL = 1
+CHAT_PROTOCOL = 5
 CHAT_MAX = 2 * 1024 * 1024
+CHAT_START_SECONDS = 20
+MAX_SCRIPT_SLOTS = 64
 BASE_ENV = {key: os.environ[key] for key in ("PATH", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if key in os.environ}
 BASE_ENV["P3_RUNNER_IMAGE"] = os.environ.get("P3_RUNNER_IMAGE", "agent-workbench-sandbox:p3")
 BASE_ENV["P3_SECCOMP"] = str(ROOT / "seccomp-x86_64.json")
@@ -44,16 +48,41 @@ def command(args, timeout=5):
     return subprocess.run(args, env=BASE_ENV, capture_output=True, text=True, timeout=timeout, check=False)
 
 
-def launch_args(token, input_dir, file, args, runtime, baseline=False, outside="/dev/null", output=None, work=None):
+def limit_value(limits, key, default, low, high):
+    if not isinstance(limits, dict):
+        raise ValueError("Expected a resource profile")
+    value = limits.get(key, default)
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError("Invalid resource limit: " + key)
+    return value
+
+
+def storage_value(limits, key):
+    if limits.get(key) is None:
+        return None
+    return limit_value(limits, key, 0, 0, 1099511627776)
+
+
+def launch_args(token, input_dir, file, args, runtime, baseline=False, outside="/dev/null", output=None, work=None,
+                limits=None):
     unit = token + ".service"
     compose = [DOCKER, "compose", "-p", token, "-f", str(ROOT / "compose.yaml")]
     env = {**BASE_ENV, "P3_RUN_INPUT": str(input_dir), "P3_RUN_OUTSIDE": str(outside)}
+    if limits is not None:
+        env["P3_RUN_CPUS"] = f'{limit_value(limits, "cpuMillis", 1000, 100, 8000) / 1000:.3f}'
+        env["P3_RUN_MEMORY"] = f'{limit_value(limits, "memoryMiB", 256, 64, 8192)}m'
+        env["P3_RUN_PIDS"] = str(limit_value(limits, "pids", 64, 16, 1024))
     if output:
         env["P5_RUN_OUTPUT"] = str(output)
         if work:
             env["P5_RUN_WORK"] = str(work)
-        sandbox_args = ["--bind", "/run-work", "/work"] if work else ["--tmpfs", "/work"]
-        sandbox_args += ["--bind", "/run-output", "/output", "--", "/usr/local/bin/node", file]
+        # Private subdirectories on the run's size- and inode-limited filesystem
+        # survive releasing a container while its owner reviews a tool call.
+        for subdir in ("files", "tmp", "output"):
+            (output / subdir).mkdir(mode=0o700, exist_ok=True)
+        sandbox_args = ["--bind", "/run-work" if work else "/run-output/files", "/work",
+                        "--bind", "/run-output/tmp", "/tmp"]
+        sandbox_args += ["--bind", "/run-output/output", "/output", "--", "/usr/local/bin/node", file]
         service = "chat"
     else:
         sandbox_args = [file] if baseline else ["--", "/usr/local/bin/node", file]
@@ -61,7 +90,7 @@ def launch_args(token, input_dir, file, args, runtime, baseline=False, outside="
     cleanup = shlex.quote(f"exec {shlex.quote(DOCKER)} rm --force {token} >/dev/null")
     launch = [
         "systemd-run", "--user", "--wait", "--pipe", "--collect", f"--unit={unit}",
-        f"--property=RuntimeMaxSec={runtime}s", "--property=TimeoutStopSec=3s",
+        f"--property=RuntimeMaxSec={math.ceil(runtime * 1000)}ms", "--property=TimeoutStopSec=3s",
         "--property=KillMode=control-group", f"--property=ExecStopPost=-/bin/sh -c {cleanup}",
         *[f"--setenv={key}={value}" for key, value in env.items() if key.startswith(("P3_", "P5_"))],
         *compose, "run", "--no-deps", "-T", "--name", token, service, *sandbox_args, *args,
@@ -69,17 +98,40 @@ def launch_args(token, input_dir, file, args, runtime, baseline=False, outside="
     return launch
 
 
-def sandbox(input_dir, file, *args, baseline=False, outside="/dev/null", observe=None):
+def memory_exceeded(token, since):
+    try:
+        result = command([DOCKER, "events", "--since", str(since), "--until", str(time.time()),
+                          "--filter", "event=oom", "--filter", "container=" + token])
+        return result.returncode == 0 and bool(result.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def sandbox(input_dir, file, *args, baseline=False, outside="/dev/null", observe=None, limits=None, request=None):
     token = "p3-sandbox-" + uuid.uuid4().hex
     unit = token + ".service"
     runtime = 5 if args == ("timeout",) else 12
-    launch = launch_args(token, input_dir, file, args, runtime, baseline, outside)
+    if limits is not None:
+        runtime = min(runtime, limit_value(limits, "durationMs", 12000, 1, 180000) / 1000)
+    launch = launch_args(token, input_dir, file, args, runtime, baseline, outside, limits=limits)
+    started = time.time()
     with subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, env=BASE_ENV) as process:
         try:
             if observe:
                 observe(token)
-            stdout, stderr = process.communicate(timeout=runtime + 10)
+            wait_until = time.monotonic() + runtime + 10
+            while True:
+                remaining = wait_until - time.monotonic()
+                if remaining <= 0 or request is not None and not request.exists():
+                    raise subprocess.TimeoutExpired(launch, runtime + 10)
+                try:
+                    stdout, stderr = process.communicate(timeout=min(.25, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if process.returncode and limits is not None and memory_exceeded(token, started):
+                stderr += "\nworkbench:resourceMemoryFull"
             return process.returncode, stdout, stderr
         finally:
             if process.poll() is None:
@@ -195,13 +247,20 @@ def handle(request, response):
         with tempfile.TemporaryDirectory(prefix="p3-run-") as stage:
             input_dir = pathlib.Path(stage)
             (input_dir / "text.txt").write_text(text, encoding="utf-8", newline="")
-            result, stdout, stderr = sandbox(input_dir, SCRIPT)
+            remaining = data["deadline"] - now()
+            if remaining <= 0:
+                answer["status"] = "timeout"
+                return
+            limits = {**data["limits"], "durationMs": remaining}
+            result, stdout, stderr = sandbox(input_dir, SCRIPT, limits=limits, request=request)
             if 0 <= result <= 255:
                 answer["exitCode"] = result
             if result == 0:
                 answer.update(status="ok", artifacts=script_artifacts(stdout))
             elif "Finished with result: timeout" in stderr:
                 answer["status"] = "timeout"
+            elif "workbench:resourceMemoryFull" in stderr:
+                answer["status"] = "resourceMemoryFull"
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         pass
     finally:
@@ -228,13 +287,22 @@ def stop_chat(run, session):
     if remaining.returncode or remaining.stdout.strip():
         raise RuntimeError("Could not confirm sandbox removal")
     if session:
-        process, directory = session
+        process, directory, project, _ = session
         if process.poll() is None:
             process.kill()
         process.wait(timeout=2)
         process.stdin.close()
         process.stdout.close()
         directory.cleanup()
+        if project:
+            project.close()
+
+
+def project_storage(staging, workspace, run, work=None):
+    folder, _, _ = staging.locations(workspace, run)
+    root = os.environ.get("P5_WORKSPACE_HOST_ROOT")
+    promotion = pathlib.Path(root) / ".quota-promotions" / workspace / run if root and pathlib.Path(root).is_absolute() else None
+    return ProjectStorage(work, folder / (run + ".work-image"), folder / (run + ".work"), promotion)
 
 
 def chat_reply(process, request, seconds):
@@ -264,18 +332,62 @@ def work_location(payload):
     root = os.environ.get("P5_WORKSPACE_HOST_ROOT")
     if not root or not pathlib.Path(root).is_absolute():
         raise ValueError("Expected a host workspace volume")
-    tenant, workspace, session = (payload.get(key) for key in ("tenant", "workspace", "session"))
-    if not all(isinstance(value, str) and ID.fullmatch(value) for value in (tenant, workspace, project, session)):
+    workspace, session = (payload.get(key) for key in ("workspace", "session"))
+    if not all(isinstance(value, str) and ID.fullmatch(value) for value in (workspace, project, session)):
         raise ValueError("Invalid sandbox project identity")
-    directory = pathlib.Path(root) / "projects" / tenant / workspace / project
+    directory = pathlib.Path(root) / "projects" / workspace / project
     if payload.get("git") is True:
-        return directory / "worktrees" / session / "files"
-    return directory / "files"
+        directory = directory / "worktrees" / session
+    directory /= "files"
+    relative = payload.get("workDir", "")
+    if not isinstance(relative, str) or len(relative) > 512:
+        raise ValueError("Invalid work directory")
+    parts = relative.split("/") if relative else []
+    if len(parts) > 24 or any(
+        not 1 <= len(part) <= 120 or part.lower() in (".", "..", ".git") or any(
+            char not in "_. -" and unicodedata.category(char)[0] not in "LN" for char in part
+        ) for part in parts
+    ):
+        raise ValueError("Invalid work directory")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(directory, flags)
+    try:
+        for part in parts:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        if parts:
+            # A hard link made by a previous root-level run could alias a sibling file.
+            # Admission permits only one sandbox for the account during this check and mount.
+            remaining = 4096
+
+            def check_tree(folder, depth):
+                nonlocal remaining
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        remaining -= 1
+                        if remaining < 0 or depth > 24:
+                            raise ValueError("Work directory is too large")
+                        info = entry.stat(follow_symlinks=False)
+                        if stat.S_ISDIR(info.st_mode):
+                            child = os.open(entry.name, flags, dir_fd=folder)
+                            try:
+                                check_tree(child, depth + 1)
+                            finally:
+                                os.close(child)
+                        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                            raise ValueError("Work directory contains a linked or unsupported file")
+
+            check_tree(fd, 0)
+    finally:
+        os.close(fd)
+    return directory.joinpath(*parts)
 
 
 def handle_chat(run, request, response, sessions, closed, staging):
     answer = {"status": "unavailable"}
     operation = "request"
+    started = None
     try:
         try:
             data = read(request, CHAT_MAX)
@@ -290,7 +402,8 @@ def handle_chat(run, request, response, sessions, closed, staging):
             if run in sessions:
                 return
             stop_chat(run, None)
-            staging.discard(payload["tenant"], payload["workspace"], run_id)
+            project_storage(staging, payload["workspace"], run_id).close()
+            staging.discard(payload["workspace"], run_id)
             answer = {"status": "cleaned"}
             return
         if operation == "close":
@@ -299,34 +412,87 @@ def handle_chat(run, request, response, sessions, closed, staging):
             sessions.pop(run, None)
             answer = {"status": "closed"}
             return
+        if operation == "resume":
+            closed.pop(run, None)
         if run in closed:
             return
-        if operation == "start":
+        if operation in ("start", "resume"):
             if run not in sessions:
                 payload = data["payload"]
-                output = staging.prepare(payload["tenant"], payload["workspace"], run_id)
-                work = work_location(payload)
-                directory = tempfile.TemporaryDirectory(prefix="p5-chat-input-")
+                limits = payload["limits"]
+                active = limit_value(limits, "concurrency", 1, 1, 32)
+                output = staging.prepare(payload["workspace"], run_id, retained=active + 2)
                 try:
-                    launch = launch_args(chat_name(run), directory.name, CHAT, (), 190, output=output, work=work)
+                    work = work_location(payload)
+                except (OSError, ValueError):
+                    answer = {"status": "invalidWorkDirectory"}
+                    return
+                directory = tempfile.TemporaryDirectory(prefix="p5-chat-input-")
+                project = None
+                try:
+                    runtime = limit_value(limits, "durationMs", 180000, 1, 900000) / 1000
+                    if work:
+                        project = project_storage(staging, payload["workspace"], run_id, work)
+                        project.prepare(storage_value(payload, "storageBytes"))
+                    launch = launch_args(chat_name(run), directory.name, CHAT, (), runtime,
+                                         output=output, work=project.path if project else None, limits=limits)
+                    started = time.time()
                     process = subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                stderr=subprocess.DEVNULL, env=BASE_ENV)
                 except BaseException:
                     directory.cleanup()
+                    if project:
+                        project.close()
                     raise
-                sessions[run] = (process, directory)
-                if chat_reply(process, request, 10) != {"status": "ready"}:
+                sessions[run] = (process, directory, project, started)
+                if chat_reply(process, request, CHAT_START_SECONDS) != {"status": "ready"}:
                     raise RuntimeError("Unexpected sandbox startup response")
             answer = {"status": "ready"}
             return
-        if operation not in ("read", "write", "edit", "bash", "import", "export") or run not in sessions:
+        if operation not in ("read", "write", "edit", "bash", "import", "export", "inspect", "fingerprint") or run not in sessions:
             return
-        process, _ = sessions[run]
+        process, _, project, started = sessions[run]
         payload = {**data["payload"], "operation": operation}
+        project_write = project is not None and operation in ("write", "edit", "import", "bash")
+        if project_write and ("storageAvailable" not in payload or type(payload.get("writeDeadline")) is not int):
+            raise ValueError("Expected project storage allowance and deadline")
+        available = storage_value(payload, "storageAvailable")
+        payload.pop("storageAvailable", None)
+        deadline = payload.pop("writeDeadline", data["expiresAt"])
         process.stdin.write(json.dumps(payload, separators=(",", ":")).encode() + b"\n")
         process.stdin.flush()
-        answer = chat_reply(process, request, 11)
+        result = chat_reply(process, request, 20 if operation == "bash" else 11)
+        if result.get("exitCode") in (None, 137) and operation == "bash" and memory_exceeded(chat_name(run), started):
+            result = {"status": "resourceMemoryFull"}
+        if project_write and result["status"] in ("ok", "resourceSandboxStorageFull") and not result.get("timedOut"):
+            name = chat_name(run)
+            if command([DOCKER, "pause", name]).returncode:
+                raise RuntimeError("Could not suspend project writes for promotion")
+            try:
+                if result["status"] == "ok":
+                    status = project.promote(available, lambda: request.exists() and now() < min(deadline, data["expiresAt"]))
+                else:
+                    status = result["status"]
+                if status in ("resourceStorageFull", "resourceSandboxStorageFull"):
+                    project.restore()
+            except ValueError:
+                status = "workDirectoryChanged"
+            finally:
+                if command([DOCKER, "unpause", name]).returncode:
+                    raise RuntimeError("Could not resume sandbox")
+            if status != "ok":
+                answer = {"status": status}
+                if status not in ("resourceStorageFull", "resourceSandboxStorageFull"):
+                    closed[run] = now()
+                    stop_chat(run, sessions.get(run))
+                    sessions.pop(run, None)
+                return
+        answer = result
+    except StagingFull:
+        answer = {"status": "resourceSandboxStorageFull"}
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
+        if started is not None and memory_exceeded(chat_name(run), started):
+            answer = {"status": "resourceMemoryFull"}
         print(f"chat-sandbox-error run={run} operation={operation}: {type(error).__name__}: {error}", flush=True)
         closed[run] = now()
         try:
@@ -366,7 +532,7 @@ def dispatch_chat(spool, executor, jobs, sessions, closed, staging):
             request.unlink(missing_ok=True)
         elif len(jobs) < 4:
             jobs[run] = executor.submit(handle_chat, run, request, response, sessions, closed, staging)
-    for run, (process, _) in list(sessions.items()):
+    for run, (process, _, _, _) in list(sessions.items()):
         if process.poll() is not None and run not in jobs and len(jobs) < 4:
             try:
                 closed[run] = now()
@@ -378,30 +544,38 @@ def dispatch_chat(spool, executor, jobs, sessions, closed, staging):
 
 def verify_chat(staging):
     run = uuid.uuid4().hex
-    tenant, workspace, run_id = (str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.UUID(hex=run)))
+    workspace, run_id = (str(uuid.uuid4()), str(uuid.UUID(hex=run)))
     directory = tempfile.TemporaryDirectory(prefix="p5-chat-check-")
     process = None
     try:
-        output = staging.prepare(tenant, workspace, run_id)
-        launch = launch_args(chat_name(run), directory.name, CHAT, (), 35, output=output)
+        output = staging.prepare(workspace, run_id)
+        launch = launch_args(chat_name(run), directory.name, CHAT, (), 35, output=output,
+                             limits={"cpuMillis": 750, "memoryMiB": 192, "pids": 48})
         request = pathlib.Path(directory.name)
         with tempfile.TemporaryFile() as diagnostics:
             process = subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=diagnostics, env=BASE_ENV)
             try:
-                if chat_reply(process, request, 10) != {"status": "ready"}:
+                if chat_reply(process, request, CHAT_START_SECONDS) != {"status": "ready"}:
                     raise RuntimeError("Unexpected startup response")
             except RuntimeError as error:
                 diagnostics.seek(0)
                 raise RuntimeError(f"Chat sandbox did not initialize: {diagnostics.read(1600).decode(errors='replace').strip()}") from error
         settings = command([DOCKER, "inspect", "--format",
-                            "{{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}}", chat_name(run)])
-        if settings.returncode or settings.stdout.strip() != "none true":
-            raise RuntimeError("Chat sandbox network isolation is absent")
+                            "{{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}} "
+                            "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.PidsLimit}}", chat_name(run)])
+        if settings.returncode or settings.stdout.strip() != "none true 750000000 201326592 48":
+            raise RuntimeError("Chat sandbox isolation or configured resource limits are absent")
+        # Publishing a project write freezes and resumes the running container.
+        # The next probe also checks that seccomp permits the kernel to restart poll.
+        for action in ("pause", "unpause"):
+            if command([DOCKER, action, chat_name(run)]).returncode:
+                raise RuntimeError(f"Could not {action} the chat sandbox probe")
         for op, expected in (
             ({"operation": "write", "name": "probe.txt", "content": "old"}, {"status": "ok"}),
             ({"operation": "edit", "name": "probe.txt", "oldText": "old", "newText": "new"}, {"status": "ok"}),
             ({"operation": "read", "name": "probe.txt"}, {"status": "ok", "content": "new"}),
+            ({"operation": "inspect", "name": "probe.txt"}, {"status": "ok", "content": "new"}),
         ):
             process.stdin.write(json.dumps(op).encode() + b"\n")
             process.stdin.flush()
@@ -414,11 +588,11 @@ def verify_chat(staging):
             raise RuntimeError("Chat sandbox Bash probe failed")
     finally:
         if process:
-            stop_chat(run, (process, directory))
+            stop_chat(run, (process, directory, None, None))
         else:
             directory.cleanup()
-        staging.discard(tenant, workspace, run_id)
-    print("chat-sandbox-ready network=none root=read-only read=ok write=ok edit=ok bash=ok", flush=True)
+        staging.discard(workspace, run_id)
+    print("chat-sandbox-ready network=none root=read-only pause-resume=ok read=ok write=ok edit=ok bash=ok", flush=True)
 
 
 def serve_locked(spool):
@@ -437,9 +611,9 @@ def serve_locked(spool):
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"chat-sandbox-unavailable: {error}", flush=True)
     sessions, closed, jobs = {}, {}, {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker, \
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_SCRIPT_SLOTS) as worker, \
          concurrent.futures.ThreadPoolExecutor(max_workers=4) as chat_worker:
-        job = None
+        script_jobs = {}
         heartbeat = 0
         sweep = 0
         try:
@@ -450,35 +624,35 @@ def serve_locked(spool):
                 if staging:
                     dispatch_chat(spool, chat_worker, jobs, sessions, closed, staging)
                     if now() >= sweep:
-                        for tenant, workspace, expired_run in staging.expired():
+                        for workspace, expired_run in staging.expired():
                             if not ID.fullmatch(expired_run):
                                 continue
                             token = uuid.UUID(expired_run).hex
                             if token not in jobs and token not in sessions:
                                 try:
                                     stop_chat(token, None)
-                                    staging.discard(tenant, workspace, expired_run)
+                                    project_storage(staging, workspace, expired_run).close()
+                                    staging.discard(workspace, expired_run)
                                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                                     pass
                         sweep = now() + 60000
-                if job is None or job.done():
-                    if job is not None:
+                for request, job in list(script_jobs.items()):
+                    if job.done():
                         job.result()
-                    job = None
-                    for response in (spool / "responses").iterdir():
-                        if TOKEN.fullmatch(response.name) and expired(response):
-                            response.unlink(missing_ok=True)
-                    for request in sorted((spool / "requests").iterdir()):
-                        if not TOKEN.fullmatch(request.name):
-                            continue
-                        response = spool / "responses" / request.name
-                        if response.exists():
-                            continue
-                        if expired(request):
-                            request.unlink(missing_ok=True)
-                            continue
-                        job = worker.submit(handle, request, response)
-                        break
+                        del script_jobs[request]
+                for response in (spool / "responses").iterdir():
+                    if TOKEN.fullmatch(response.name) and expired(response):
+                        response.unlink(missing_ok=True)
+                for request in sorted((spool / "requests").iterdir()):
+                    if not TOKEN.fullmatch(request.name) or request in script_jobs:
+                        continue
+                    response = spool / "responses" / request.name
+                    if response.exists():
+                        continue
+                    if expired(request):
+                        request.unlink(missing_ok=True)
+                    elif len(script_jobs) < MAX_SCRIPT_SLOTS:
+                        script_jobs[request] = worker.submit(handle, request, response)
                 time.sleep(.08)
         finally:
             ready.unlink(missing_ok=True)

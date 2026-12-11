@@ -3,19 +3,42 @@ import { database } from "../database/client.js";
 import { RequestError, uuid } from "../workbench/request.js";
 import { models } from "./model-options.js";
 import { modelProfile } from "./pi-session.js";
+import { requireModel, runtimeConfig } from "../config/runtime.js";
 
-const binding = (workspace, model) => `model:${workspace}:${model}`;
+export const modelBinding = (workspace, model) => `model:${workspace}:${model}`;
 
-export async function workspaceModel(run, thinkingLevel) {
+export async function workspaceModel(run, thinkingLevel, config) {
+  if (config) requireModel(config, run.model);
   const { rows } = await database().query(`
-    SELECT model, ciphertext FROM p5_model_credentials WHERE workspace_id = $1 AND model IN ($2, 'deepseek')`,
+    SELECT model, ciphertext, revision FROM p5_model_credentials
+    WHERE workspace_id = $1 AND model IN ($2, 'deepseek') AND enabled AND ciphertext IS NOT NULL`,
   [run.workspace_id, run.model]);
-  const keys = new Map(rows.map(({ model, ciphertext }) =>
-    [model, decryptCredential(binding(run.workspace_id, model), ciphertext)]));
-  const apiKey = keys.get(run.model) ?? (run.model === "qwen" && !process.env.QWEN_API_KEY?.trim() ? "local" : null);
-  if (!apiKey) throw new RequestError("modelCredentialUnavailable", 503);
+  const selected = rows.find(({ model }) => model === run.model);
+  if (!selected || (run.config_snapshot && selected.revision !== run.config_snapshot.modelCredential)) {
+    throw new RequestError("modelCredentialUnavailable", 503);
+  }
+  const search = (!config || config.capabilities.web) && rows.find(({ model }) => model === "deepseek");
+  const authorizedSearch = search && (!run.config_snapshot || run.config_snapshot.webCredential === search.revision);
+  const apiKey = decryptCredential(modelBinding(run.workspace_id, run.model), selected.ciphertext);
   const profile = modelProfile(run.model, process.env, thinkingLevel);
-  return { profile: { ...profile, apiKey }, searchKey: keys.get("deepseek") };
+  async function check(model, revision, capability) {
+    const current = await runtimeConfig();
+    if (capability) {
+      if (!current.capabilities[capability]) throw new RequestError("toolDisabled", 403);
+    } else requireModel(current, model);
+    const { rowCount } = await database().query(`SELECT FROM p5_model_credentials
+      WHERE workspace_id=$1 AND model=$2 AND revision=$3 AND enabled AND ciphertext IS NOT NULL`,
+    [run.workspace_id, model, revision]);
+    if (!rowCount) throw new RequestError("modelCredentialUnavailable", 503);
+  }
+  const authorize = config && (() => check(run.model, selected.revision));
+  return {
+    profile: { ...profile, apiKey, authorize }, authorize,
+    modelCredential: selected.revision,
+    searchKey: authorizedSearch ? decryptCredential(modelBinding(run.workspace_id, "deepseek"), search.ciphertext) : undefined,
+    webCredential: authorizedSearch ? search.revision : undefined,
+    authorizeWeb: config && authorizedSearch ? () => check("deepseek", search.revision, "web") : undefined,
+  };
 }
 
 // Initial server-side import for existing installations and isolated acceptance fixtures.
@@ -25,6 +48,6 @@ export async function importModelCredential(client, workspace, model, credential
   }
   const result = await client.query(`
     INSERT INTO p5_model_credentials(workspace_id, model, ciphertext) VALUES ($1, $2, $3)
-    ON CONFLICT DO NOTHING`, [workspace, model, encryptCredential(binding(workspace, model), credential)]);
+    ON CONFLICT DO NOTHING`, [workspace, model, encryptCredential(modelBinding(workspace, model), credential)]);
   if (!result.rowCount) throw new Error("This workspace already has a credential for that model");
 }

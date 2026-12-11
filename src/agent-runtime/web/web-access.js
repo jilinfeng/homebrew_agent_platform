@@ -72,12 +72,13 @@ export async function fetchDeepSeekPage(url, signal, key = process.env.DEEPSEEK_
   };
 }
 
-export function scopedDeepSeekWebExtension(key) {
+export function scopedDeepSeekWebExtension(key, authorize) {
   return (pi) => {
     pi.registerTool({
       name: "web_search", label: "DeepSeek Search", description: "Search public pages and return sources.",
       parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
       async execute(_id, { query }, signal) {
+        await authorize?.();
         const timeout = AbortSignal.timeout(30000);
         const response = await fetch(`${config.deepseekBaseUrl}/v1/tools/search`, {
           method: "POST", redirect: "error",
@@ -106,6 +107,7 @@ export function scopedDeepSeekWebExtension(key) {
       name: "fetch_content", label: "DeepSeek Fetch", description: "Read a public webpage as Markdown.",
       parameters: Type.Object({ url: Type.String({ minLength: 1, maxLength: 4096 }) }, { additionalProperties: false }),
       async execute(_id, { url }, signal) {
+        await authorize?.();
         const page = await fetchDeepSeekPage(url, signal, key);
         return { content: [{ type: "text", text: page.content }], structuredContent: { urls: [page] } };
       },

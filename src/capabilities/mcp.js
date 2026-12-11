@@ -1,8 +1,10 @@
+import { observeConnector } from "../admin/connector-observations.js";
 import { createMcpExtension } from "@earendil-works/pi-coding-agent";
 import { createMcpToolName, McpClient, StreamableHttpTransport } from "@earendil-works/pi-mcp";
 import { database } from "../database/client.js";
 import { RequestError } from "../workbench/request.js";
 import { decryptCredential, encryptCredential } from "./credentials.js";
+import { runtimeConfig } from "../config/runtime.js";
 
 const serverName = "context7";
 const endpoint = "https://mcp.context7.com/mcp";
@@ -17,7 +19,7 @@ export function needsContext7(topic) {
     (documentationLookup.test(normalized) && softwareTopic.test(normalized));
 }
 
-const binding = (workspaceId) => `context7:${workspaceId}`;
+export const context7Binding = (workspaceId) => `context7:${workspaceId}`;
 
 async function getConnection(workspaceId) {
   const { rows: [row] } = await database().query("SELECT enabled, credential, revision FROM p3_context7 WHERE workspace_id = $1", [workspaceId]);
@@ -25,8 +27,8 @@ async function getConnection(workspaceId) {
 }
 
 export async function context7Settings(workspaceId) {
-  const { enabled, credential } = await getConnection(workspaceId);
-  return { enabled, hasCredential: Boolean(credential), tools: context7Tools };
+  const [{ enabled, credential }, config] = await Promise.all([getConnection(workspaceId), runtimeConfig()]);
+  return { enabled: config.capabilities.context7 && enabled && Boolean(credential), hasCredential: Boolean(credential), tools: context7Tools };
 }
 
 export async function configureContext7(workspaceId, input) {
@@ -34,31 +36,53 @@ export async function configureContext7(workspaceId, input) {
   if (typeof enabled !== "boolean" || (credential != null && (
     typeof credential !== "string" || !/^[A-Za-z0-9._~-]{1,512}$/.test(credential)
   ))) throw new RequestError("invalidConnection", 400);
-  const encrypted = credential ? encryptCredential(binding(workspaceId), credential) : null;
+  const encrypted = credential ? encryptCredential(context7Binding(workspaceId), credential) : null;
   await database().query(`
     INSERT INTO p3_context7(workspace_id, enabled, credential) VALUES ($1, $2, $3)
     ON CONFLICT (workspace_id) DO UPDATE SET enabled = EXCLUDED.enabled, revision = gen_random_uuid(),
       credential = CASE WHEN $4 THEN EXCLUDED.credential ELSE p3_context7.credential END
   `, [workspaceId, enabled, encrypted, Object.hasOwn(input, "credential")]);
-  return context7Settings(workspaceId);
+  return { enabled, hasCredential: Boolean((await getConnection(workspaceId)).credential), tools: context7Tools };
 }
 
-function transport(credential) {
+function transport(credential, allowed) {
   return new StreamableHttpTransport({
     url: endpoint,
     headers: credential ? { Authorization: `Bearer ${credential}` } : {},
     openGetStream: false,
     maxMessageBytes: 512000,
-    fetch: (url, options) => fetch(url, { ...options, redirect: "error" }),
+    fetch: async (url, options) => {
+      if (allowed && !await allowed()) throw new RequestError("connectionDisabled", 409);
+      try {
+        const response = await fetch(url, { ...options, redirect: "error" });
+        if (allowed && options?.method === "POST") {
+          await observeConnector(database(), "context7", response.ok);
+        }
+        return response;
+      } catch (error) {
+        if (allowed && options?.method === "POST" && !options?.signal?.aborted) {
+          await observeConnector(database(), "context7", false);
+        }
+        throw error;
+      }
+    },
   });
 }
 
 export async function checkContext7(workspaceId) {
   const connection = await getConnection(workspaceId);
   if (!connection.enabled) throw new RequestError("connectionDisabled", 409);
+  try {
+    return await checkContext7Credential(decryptCredential(context7Binding(workspaceId), connection.credential));
+  } catch {
+    throw new RequestError("connectionFailed", 502);
+  }
+}
+
+export async function checkContext7Credential(credential) {
   const client = new McpClient({ name: "Agent Workbench", version: "1.0", requestTimeoutMs: 6500 });
   try {
-    await client.connect(transport(decryptCredential(binding(workspaceId), connection.credential)));
+    await client.connect(transport(credential));
     const tools = await client.listTools();
     const available = context7Tools.filter((name) => tools.some((tool) => tool.name === name));
     if (available.length !== context7Tools.length) throw new Error("Incomplete tool list");
@@ -70,18 +94,19 @@ export async function checkContext7(workspaceId) {
   }
 }
 
-export async function context7Extension(workspaceId) {
+export async function context7Extension(workspaceId, config, revision) {
   const connection = await getConnection(workspaceId);
-  if (!connection.enabled) return {};
+  if (!connection.enabled || (config && (!config.capabilities.context7 || !connection.credential)) ||
+    (revision !== undefined && revision !== connection.revision)) return {};
   let credential;
   try {
-    credential = decryptCredential(binding(workspaceId), connection.credential);
+    credential = decryptCredential(context7Binding(workspaceId), connection.credential);
   } catch {
     return {};
   }
   const extension = createMcpExtension({
     logPath: "/dev/null",
-    createTransport: () => transport(credential),
+    createTransport: () => transport(credential, config ? allowed : undefined),
     loadConfig: () => ({
       autoEnableCodemode: false, errors: [],
       servers: [{
@@ -96,8 +121,15 @@ export async function context7Extension(workspaceId) {
     }),
   });
 
+  async function allowed() {
+    const current = await getConnection(workspaceId);
+    return current.enabled && current.revision === connection.revision &&
+      (!config || (await runtimeConfig()).capabilities.context7);
+  }
+
   return {
     names: piToolNames,
+    revision: connection.revision,
     factory(pi) {
       return extension(new Proxy(pi, {
         get(target, key, receiver) {
@@ -105,8 +137,7 @@ export async function context7Extension(workspaceId) {
           return (definition) => {
             if (!piToolNames.includes(definition.name) || !["deferred", "hidden"].includes(definition.exposure)) return;
             const execute = async (...args) => {
-              const current = await getConnection(workspaceId);
-              if (!current.enabled || current.revision !== connection.revision) {
+              if (!await allowed()) {
                 return { content: [{ type: "text", text: "This connection is no longer authorized." }] };
               }
               try {
