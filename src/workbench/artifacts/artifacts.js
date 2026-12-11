@@ -1,3 +1,4 @@
+import { allowGrowth, fileSize, lockStorage } from "../../resources/storage.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
@@ -5,6 +6,7 @@ import { join, resolve } from "node:path";
 import Type from "typebox";
 import { RequestError } from "../request.js";
 import { database } from "../../database/client.js";
+import { budgetLimitErrors } from "../../usage/limits.js";
 import { checkCSV, checkStaticHTML, csvPreview, htmlPreviewPolicy } from "./preview.js";
 
 const maxBytes = 256 * 1024;
@@ -24,7 +26,7 @@ function digest(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function stageArtifact(staged, { name, content }, id, key = name) {
+export function stageArtifact(staged, { name, content, sourcePath }, id, key = name) {
   const format = typeof name === "string" && namePattern.exec(name)?.[1].toLowerCase();
   if (!format) throw new Error("Use a simple file name ending in .html, .csv, .md, .txt or .json.");
   if (typeof content !== "string" || !content.length || content.includes("\0")) {
@@ -39,7 +41,7 @@ export function stageArtifact(staged, { name, content }, id, key = name) {
   if (format === "html") checkStaticHTML(content);
   if (format === "csv") checkCSV(content);
   if (format === "json") JSON.parse(content);
-  staged.set(key, { id: existing?.id ?? id ?? randomUUID(), name, format, size: bytes.length, sha256: digest(bytes), bytes });
+  staged.set(key, { id: existing?.id ?? id ?? randomUUID(), name, format, size: bytes.length, sha256: digest(bytes), sourcePath, bytes });
 }
 
 export function artifactTool(staged, signal) {
@@ -89,16 +91,22 @@ export async function commitArtifacts(client, run, staged) {
     automation_run_id: run.session_id ? null : run.id,
   };
   const folder = directory(source);
+  const limit = await lockStorage(client, source.workspace_id);
+  if (limit != null) {
+    let growth = 0;
+    for (const { id, size } of staged.values()) growth += size - await fileSize(join(folder, id));
+    await allowGrowth(source.workspace_id, limit, growth);
+  }
   await mkdir(/* turbopackIgnore: true */ folder, { recursive: true, mode: 0o700 });
   const artifacts = [];
   for (const { bytes, sha256, ...artifact } of staged.values()) {
     await writeArtifact(folder, { ...artifact, ...source, sha256 }, bytes);
     await client.query(`
-      INSERT INTO artifacts (id, workspace_id, session_id, run_id, automation_run_id, name, format, size, sha256, position)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      INSERT INTO artifacts (id, workspace_id, session_id, run_id, automation_run_id, name, format, size, sha256, position, source_path)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
     `, [artifact.id, source.workspace_id, run.session_id ?? null, source.run_id, source.automation_run_id,
-      artifact.name, artifact.format, artifact.size, sha256, artifacts.length]);
-    artifacts.push(artifact);
+      artifact.name, artifact.format, artifact.size, sha256, artifacts.length, artifact.sourcePath]);
+    artifacts.push({ ...artifact, sha256 });
   }
   const handle = await open(/* turbopackIgnore: true */ folder, "r");
   try {
@@ -113,17 +121,41 @@ export function clearInterruptedArtifacts(run) {
   return rm(/* turbopackIgnore: true */ directory({ workspace_id: run.workspace_id, run_id: run.id }), { recursive: true, force: true });
 }
 
-export async function getArtifact(workspaceId, id) {
-  const { rows: [artifact] } = await database().query(`
-    SELECT a.id, a.workspace_id, a.run_id, a.automation_run_id, a.name, a.format, a.size, a.sha256, s.project_id
+export async function getArtifact(workspaceId, id, client = database()) {
+  const { rows: [artifact] } = await client.query(`
+    SELECT a.id, a.workspace_id, a.run_id, a.session_id, a.automation_run_id, a.name, a.format, a.size,
+      a.sha256, a.source_path, a.created_at, coalesce(s.project_id, t.project_id) AS project_id,
+      coalesce(t.id, linked.id, c.id) AS source_run_id, coalesce(t.title, linked.title, s.title) AS run_title
     FROM artifacts a
     LEFT JOIN p1_runs c ON c.id = a.run_id
     LEFT JOIN p2_runs t ON t.id = a.automation_run_id
     LEFT JOIN p1_sessions s ON s.id = a.session_id AND s.workspace_id = a.workspace_id
-    WHERE a.id = $1 AND a.workspace_id = $2 AND coalesce(c.status, t.status) = 'completed'
-  `, [id, workspaceId]);
+    LEFT JOIN p2_runs linked ON linked.execution_id=c.id
+    WHERE a.id = $1 AND a.workspace_id = $2
+      AND (coalesce(c.status,t.status)='completed' OR (c.status='failed' AND c.error=ANY($3::text[])))
+  `, [id, workspaceId, budgetLimitErrors]);
   if (!artifact) throw new RequestError("notFound", 404);
   return artifact;
+}
+
+export async function artifactCatalog(workspaceId, projectId, includeUnassigned) {
+  if (projectId && !(await database().query("SELECT FROM p5_projects WHERE id=$1 AND workspace_id=$2",
+    [projectId, workspaceId])).rowCount) throw new RequestError("notFound", 404);
+  const { rows } = await database().query(`
+    SELECT a.id, a.name, a.format, a.size, a.sha256, a.source_path AS "sourcePath",
+      a.created_at AS "createdAt", coalesce(t.id, linked.id, c.id) AS "runId",
+      coalesce(t.title, linked.title, s.title) AS "runTitle"
+    FROM artifacts a
+    LEFT JOIN p1_runs c ON c.id=a.run_id
+    LEFT JOIN p1_sessions s ON s.id=a.session_id
+    LEFT JOIN p2_runs t ON t.id=a.automation_run_id
+    LEFT JOIN p2_runs linked ON linked.execution_id=c.id
+    WHERE a.workspace_id=$1
+      AND (coalesce(c.status,t.status)='completed' OR (c.status='failed' AND c.error=ANY($4::text[])))
+      AND (coalesce(s.project_id,t.project_id)=$2
+        OR ($3 AND coalesce(s.project_id,t.project_id) IS NULL))
+    ORDER BY a.created_at DESC, a.id LIMIT 200`, [workspaceId, projectId, includeUnassigned, budgetLimitErrors]);
+  return rows;
 }
 
 export async function readArtifact(artifact) {

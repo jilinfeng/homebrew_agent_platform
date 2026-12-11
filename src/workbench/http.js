@@ -3,14 +3,9 @@ import { authentication, workbenchOrigins } from "./auth.js";
 import { activeStatuses, eventsPage } from "./chat/chats.js";
 import { RequestError } from "./request.js";
 import { InvalidFile } from "./workspaces/files.js";
-import { databaseScope, withDatabaseScope } from "../database/client.js";
-import { automationRole, resolveWorkspace } from "./workspaces/members.js";
+import { database, databaseScope, withDatabaseScope } from "../database/client.js";
 
-export function requireManager(scope = databaseScope()) {
-  if (!automationRole(scope)) throw new RequestError("forbidden", 403);
-}
-
-export function workbenchHandler(operation, { mutation = false, resource, accountOnly = false } = {}) {
+export function workbenchHandler(operation, { mutation = false } = {}) {
   return async (request, context) => {
     try {
       if (mutation) {
@@ -20,10 +15,13 @@ export function workbenchHandler(operation, { mutation = false, resource, accoun
       const session = await authentication().api.getSession({ headers: request.headers });
       if (!session?.user) throw new RequestError("signedOut", 401);
       const params = await context?.params;
-      if (accountOnly) return await operation(request, session.user.id, params);
-      const selected = request.headers.get("x-workbench-workspace") ?? new URL(request.url).searchParams.get("workspace");
-      const scope = await resolveWorkspace(session.user.id, selected, resource?.(params));
-      return await withDatabaseScope(scope, () => operation(request, scope.workspaceId, params));
+      const userId = session.user.id;
+      const workspaceId = await withDatabaseScope({ userId }, async () => {
+        const { rows: [{ id }] } = await database().query("SELECT workbench_scope.ensure_workspace() AS id");
+        return id;
+      });
+      if (!workspaceId) throw new RequestError("signedOut", 401);
+      return await withDatabaseScope({ userId, workspaceId }, () => operation(request, workspaceId, params));
     } catch (error) {
       if (error instanceof RequestError) return json({ error: error.message }, error.status);
       if (error.code === "42501") return json({ error: "forbidden" }, 403);

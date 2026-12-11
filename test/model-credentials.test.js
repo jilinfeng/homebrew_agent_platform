@@ -5,6 +5,7 @@ import { workspaceModel } from "../src/agent-runtime/model-credentials.js";
 import { configureContext7, checkContext7 } from "../src/capabilities/mcp.js";
 import { encryptCredential } from "../src/capabilities/credentials.js";
 import { database } from "../src/database/client.js";
+import { feishuCredential, sendFeishu } from "../src/notifications/feishu.js";
 
 test("two workspaces use only their bound model and MCP credentials", async (t) => {
   const environment = { P3_CREDENTIAL_SECRET: "isolated-model-and-mcp-test-secret", DEEPSEEK_API_KEY: "shared-key-must-not-be-used" };
@@ -47,4 +48,23 @@ test("two workspaces use only their bound model and MCP credentials", async (t) 
   assert.deepEqual([...tokens].sort(), ["Bearer mcp-fixture-a", "Bearer mcp-fixture-b"]);
   mcpKeys.set(a, mcpKeys.get(b));
   await assert.rejects(checkContext7(a), /connectionFailed/);
+});
+
+test("the Feishu connection test uses only the fixed webhook endpoint and sends a signed text request", async (t) => {
+  const endpoint = "https://open.feishu.cn/open-apis/bot/v2/hook/00000000-0000-0000-0000-000000000000";
+  assert.throws(() => feishuCredential(endpoint.replace("open.feishu.cn", "example.test"), "test-key"), /invalidCredential/);
+  const secret = "local-test-signing-key";
+  const request = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, endpoint);
+    assert.equal(options.redirect, "error");
+    const input = JSON.parse(options.body);
+    assert.match(input.timestamp, /^\d+$/);
+    assert.match(input.sign, /^[A-Za-z0-9+/]{43}=$/);
+    assert.deepEqual(input.content, { text: "test connection" });
+    assert.equal(input.msg_type, "text");
+    assert.ok(!options.body.includes(secret));
+    return Response.json({ code: 0 });
+  });
+  await sendFeishu(feishuCredential(endpoint, secret), "test connection");
+  assert.equal(request.mock.callCount(), 1);
 });

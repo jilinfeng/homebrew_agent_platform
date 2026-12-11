@@ -2,6 +2,7 @@ import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { RequestError, uuid } from "../workbench/request.js";
 import { database, transaction } from "../database/client.js";
+import { runtimeConfig } from "../config/runtime.js";
 
 const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const pathPattern = /^(references|assets|scripts)(?:\/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*)+$/u;
@@ -62,14 +63,19 @@ export async function importSkill(workspaceId, input) {
   });
 }
 
-export async function listSkills(workspaceId) {
+export async function listSkills(workspaceId, config) {
   const { rows } = await database().query(`
     SELECT v.id, v.name, v.version, v.description, v.keywords, v.manual_only AS "manualOnly", s.enabled,
       ARRAY(SELECT jsonb_object_keys(v.attachments) ORDER BY 1) AS attachments
     FROM p3_skill_versions v JOIN p3_skills s USING(workspace_id, name)
     WHERE v.workspace_id = $1 ORDER BY v.name, v.created_at DESC, v.id DESC
   `, [workspaceId]);
-  return rows;
+  return config ? rows.map((skill) => ({ ...skill, enabled: skill.enabled && skillAllowed(config, skill) })) : rows;
+}
+
+function skillAllowed(config, { id, name }) {
+  const selected = config.skillPins[name];
+  return config.capabilities.skills && (selected === undefined || selected === id);
 }
 
 export async function toggleSkill(workspaceId, name, enabled) {
@@ -79,14 +85,14 @@ export async function toggleSkill(workspaceId, name, enabled) {
   if (!rowCount) throw new RequestError("notFound", 404);
 }
 
-export async function checkedSkillVersion(client, workspaceId, value) {
+export async function checkedSkillVersion(client, workspaceId, value, config) {
   if (value == null) return null;
   if (typeof value !== "string" || !uuid.test(value)) throw invalidSkill();
-  const { rowCount } = await client.query(`
-    SELECT v.id FROM p3_skill_versions v JOIN p3_skills s USING(workspace_id, name)
+  const { rows: [skill] } = await client.query(`
+    SELECT v.id, v.name FROM p3_skill_versions v JOIN p3_skills s USING(workspace_id, name)
     WHERE v.workspace_id = $1 AND v.id = $2 AND s.enabled
   `, [workspaceId, value]);
-  if (!rowCount) throw new RequestError("skillUnavailable", 404);
+  if (!skill || (config && !skillAllowed(config, skill))) throw new RequestError("skillUnavailable", 404);
   return value.toLowerCase();
 }
 
@@ -98,16 +104,21 @@ export function matchesPhrase(topic, phrase) {
   return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, "u").test(text);
 }
 
-export async function selectSkill(workspaceId, topic, versionId) {
+export async function selectSkill(workspaceId, topic, versionId, config) {
   const pool = database();
+  if (config && !config.capabilities.skills) {
+    if (versionId) throw new RequestError("skillUnavailable", 404);
+    return undefined;
+  }
   let selectedId = versionId;
   if (!selectedId) {
     const { rows } = await pool.query(`
       SELECT DISTINCT ON (v.name) v.id, v.name, v.keywords, v.manual_only
       FROM p3_skill_versions v JOIN p3_skills s USING(workspace_id, name)
       WHERE v.workspace_id = $1 AND s.enabled
+        AND ($2::jsonb->v.name IS NULL OR $2::jsonb->v.name = to_jsonb(v.id))
       ORDER BY v.name, v.created_at DESC, v.id DESC
-    `, [workspaceId]);
+    `, [workspaceId, JSON.stringify(config?.skillPins ?? {})]);
     selectedId = rows.find(({ name, keywords, manual_only }) =>
       !manual_only && [name, ...keywords].some((phrase) => matchesPhrase(topic, phrase)))?.id;
     if (!selectedId) return undefined;
@@ -119,7 +130,7 @@ export async function selectSkill(workspaceId, topic, versionId) {
     FROM p3_skill_versions v JOIN p3_skills s USING(workspace_id, name)
     WHERE v.workspace_id = $1 AND v.id = $2 AND s.enabled
   `, [workspaceId, selectedId]);
-  if (!skill && versionId) throw new RequestError("skillUnavailable", 404);
+  if ((!skill || (config && !skillAllowed(config, skill))) && versionId) throw new RequestError("skillUnavailable", 404);
   return skill;
 }
 
@@ -135,7 +146,7 @@ export async function skillAttachment(workspaceId, id, path, { requireEnabled = 
   return Buffer.from(file.data, "base64");
 }
 
-export function attachmentTools(workspaceId, skill) {
+export function attachmentTools(workspaceId, skill, config) {
   if (!skill?.attachments.some((path) => !path.startsWith("scripts/"))) return [];
   return [{
     name: "read_skill_attachment",
@@ -144,6 +155,7 @@ export function attachmentTools(workspaceId, skill) {
     parameters: Type.Object({ path: Type.String({ maxLength: 180 }) }),
     async execute(_id, { path }) {
       let text = "This attachment is unavailable or is not a UTF-8 reference or asset.";
+      if (config && !skillAllowed(await runtimeConfig(), skill)) return { content: [{ type: "text", text }] };
       if (typeof path === "string" && !path.startsWith("scripts/")) {
         try {
           const decoded = textDecoder.decode(await skillAttachment(workspaceId, skill.id, path, { requireEnabled: true }));

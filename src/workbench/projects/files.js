@@ -35,14 +35,37 @@ async function inDirectory(root, parts, operation, create = false) {
   }
 }
 
-export async function readProjectText(root, path) {
+export const directoryParts = (path = "") => path === "" ? [] : projectPath(path);
+
+export async function projectEntries(root, path) {
+  const parts = directoryParts(path);
+  return inDirectory(root, parts, async (folder) => {
+    const children = await readdir(folder, { withFileTypes: true });
+    if (children.length > 4096) throw new RequestError("projectTreeTooLarge", 413);
+    return children.filter((entry) => component.test(entry.name) && (entry.isFile() || entry.isDirectory()))
+      .map((entry) => ({ name: entry.name, path: [...parts, entry.name].join("/"), directory: entry.isDirectory() }))
+      .sort((left, right) => Number(right.directory) - Number(left.directory) || left.name.localeCompare(right.name));
+  });
+}
+
+export async function validateDirectory(root, path) {
+  try {
+    await inDirectory(root, directoryParts(path), () => {});
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw new RequestError("workDirectoryMissing", 404);
+    throw error;
+  }
+}
+
+export async function readProjectText(root, path, { preview = false } = {}) {
   const parts = projectPath(path);
   const leaf = parts.pop();
   return inDirectory(root, parts, async (parent) => {
     const handle = await open(join(parent, leaf), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = await handle.stat();
-      if (!info.isFile() || info.nlink !== 1 || info.size > maxText) throw new RequestError("fileForbidden", 400);
+      if (!info.isFile() || info.nlink !== 1) throw new RequestError("fileForbidden", 400);
+      if (info.size > maxText) throw preview ? new RequestError("fileTooLarge", 413) : new RequestError("fileForbidden", 400);
       const buffer = Buffer.alloc(maxText + 1);
       let offset = 0;
       while (offset < buffer.length) {
@@ -50,7 +73,8 @@ export async function readProjectText(root, path) {
         if (!bytesRead) break;
         offset += bytesRead;
       }
-      if (offset > maxText || buffer.subarray(0, offset).includes(0)) throw new RequestError("fileForbidden", 400);
+      if (offset > maxText) throw preview ? new RequestError("fileTooLarge", 413) : new RequestError("fileForbidden", 400);
+      if (buffer.subarray(0, offset).includes(0)) throw new RequestError("fileForbidden", 400);
       return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, offset));
     } finally {
       await handle.close();

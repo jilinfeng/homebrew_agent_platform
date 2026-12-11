@@ -1,22 +1,21 @@
 import { getMigrations } from "better-auth/db/migration";
 import { readFile } from "node:fs/promises";
 import { createAuth } from "../workbench/auth.js";
+import { createAdminAuth } from "../admin/auth.js";
 import { database, transaction } from "./client.js";
-import { migrateLegacyReports } from "../automations/reports.js";
 import { migrateAutomationQueue } from "../automations/queue.js";
 import { importModelCredential } from "../agent-runtime/model-credentials.js";
 
 // Keep the stored IDs and execution order independent of the SQL file paths.
 const migrations = [
   ["schema.sql", "./migrations/workbench.sql"],
-  ["preview.sql", "./migrations/chat-preview.sql"],
   ["../p2/schema.sql", "./migrations/automations.sql"],
   ["../p2/cron-cursor.sql", "./migrations/cron-cursor.sql"],
   ["../p3/schema.sql", "./migrations/capabilities.sql"],
   ["artifacts.sql", "./migrations/artifacts.sql"],
   ["automation-artifacts.sql", "./migrations/automation-artifacts.sql"],
 ];
-const scopeMigrationVersion = "../p5/schema.sql";
+const scopeMigrationVersion = "private-workspaces.sql";
 
 const pool = database();
 
@@ -53,12 +52,17 @@ async function configureRuntimeRoles(client) {
   });
 }
 
-async function applyMigration(client, version, file) {
+async function applyMigration(client, version, file, prepare) {
   const schema = await readFile(new URL(file, import.meta.url), "utf8");
-  await transaction(client, async (connection) => {
-    await connection.query(schema);
-    await connection.query("INSERT INTO p1_schema_migrations(version) VALUES ($1)", [version]);
-  });
+  try {
+    await transaction(client, async (connection) => {
+    await prepare?.(connection);
+      await connection.query(schema);
+      await connection.query("INSERT INTO p1_schema_migrations(version) VALUES ($1)", [version]);
+    });
+  } catch (error) {
+    throw new Error(`Migration ${version} failed: ${error.message}`, { cause: error });
+  }
 }
 try {
   if (process.argv[2] === "configure-roles") {
@@ -74,6 +78,10 @@ try {
     const client = await pool.connect();
     try {
       await client.query("SELECT pg_advisory_lock(1100397)");
+      const { rows: [{ legacy }] } = await client.query(
+        "SELECT to_regclass('public.p1_tenants') IS NOT NULL AS legacy",
+      );
+      if (legacy) throw new Error("This version requires a new database and empty workbench data volumes");
       await configureRuntimeRoles(client);
       const authMigrations = await getMigrations(createAuth().options);
       await authMigrations.runMigrations();
@@ -84,7 +92,6 @@ try {
         if (applied.has(version)) continue;
         await applyMigration(client, version, file);
       }
-      await migrateLegacyReports(client);
       await migrateAutomationQueue();
       if (!applied.has(scopeMigrationVersion)) {
         await applyMigration(client, scopeMigrationVersion, "./migrations/workspace-isolation.sql");
@@ -97,6 +104,40 @@ try {
       }
       if (!applied.has("project-delivery.sql")) {
         await applyMigration(client, "project-delivery.sql", "./migrations/project-delivery.sql");
+      }
+      if (!applied.has("tool-approval.sql")) {
+        await applyMigration(client, "tool-approval.sql", "./migrations/tool-approval.sql");
+      }
+      if (!applied.has("approval-resume.sql")) {
+        await applyMigration(client, "approval-resume.sql", "./migrations/approval-resume.sql");
+      }
+      if (!applied.has("workbench-execution.sql")) {
+        await applyMigration(client, "workbench-execution.sql", "./migrations/workbench-execution.sql");
+      }
+      const adminAuthMigrations = await getMigrations(createAdminAuth().options);
+      await adminAuthMigrations.runMigrations();
+      if (!applied.has("platform-admin.sql")) {
+        await applyMigration(client, "platform-admin.sql", "./migrations/platform-admin.sql");
+      }
+      if (!applied.has("workbench-tool-policy.sql")) {
+        await applyMigration(client, "workbench-tool-policy.sql", "./migrations/workbench-tool-policy.sql");
+      }
+      if (!applied.has("platform-configuration.sql")) {
+        await applyMigration(client, "platform-configuration.sql", "./migrations/platform-configuration.sql");
+      }
+      if (!applied.has("usage-ledger.sql")) {
+        await applyMigration(client, "usage-ledger.sql", "./migrations/usage-ledger.sql", (connection) =>
+          connection.query("SELECT set_config('workbench.usage_timezone', $1, true)",
+            [process.env.WORKBENCH_BUDGET_TIMEZONE || "Asia/Shanghai"]));
+      }
+      if (!applied.has("resource-quotas.sql")) {
+        await applyMigration(client, "resource-quotas.sql", "./migrations/resource-quotas.sql");
+      }
+      if (!applied.has("notifications.sql")) {
+        await applyMigration(client, "notifications.sql", "./migrations/notifications.sql");
+      }
+      if (!applied.has("operations-center.sql")) {
+        await applyMigration(client, "operations-center.sql", "./migrations/operations-center.sql");
       }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`
@@ -116,18 +157,20 @@ try {
     const credential = Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
     await importModelCredential(pool, process.argv[3], process.argv[4], credential);
     console.log("Workspace model credential imported");
-  } else if (process.argv[2] === "create-account") {
+  } else if (["create-account", "create-admin"].includes(process.argv[2])) {
     const email = process.argv[3];
     if (!email) throw new Error("Pass the account email and provide the password on stdin");
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
     const password = Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
-    await createAuth({ provisioning: true }).api.signUpEmail({
+    const admin = process.argv[2] === "create-admin";
+    const auth = admin ? createAdminAuth : createAuth;
+    await auth({ provisioning: true }).api.signUpEmail({
       body: { email, password, name: email.split("@")[0] },
     });
-    console.log("Account created");
+    console.log(admin ? "Administrator account created" : "Account created");
   } else {
-    throw new Error("Use migrate, configure-roles, create-account or import-model-credential");
+    throw new Error("Use migrate, configure-roles, create-account, create-admin or import-model-credential");
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Workbench database setup failed");

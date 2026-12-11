@@ -6,7 +6,7 @@ Agent工作台在「专家与技能」中提供技能、连接器和记忆三个
 
 - **技能。** 导入带有 `name` 和 `description` 的 Agent Skills `SKILL.md`，填写版本标识和可选的自动匹配词。重名同版本的再次导入返回冲突，新版本使用独立标识。自动模式先查询已启用技能的最新版本元数据，按技能名或匹配词选中后才读取该版本的正文与附件目录。可在聊天和简报任务中手选旧版本。设置 `disable-model-invocation: true` 的技能仅参与手选。停用后，自动匹配跳过全部版本，已固定该技能的新运行会显示不可用。
 - **附件。** 版本可附带 `references/`、`assets/` 和 `scripts/` 下的受限路径文件。每个版本最多 16 个附件，总计最多 256,000 字节，单文件最多 64,000 字节。页面以下载方式交付给所属工作区。Agent 通过 `read_skill_attachment` 读当前技能版本的 UTF-8 参考资料和资产，导入的脚本附件只供下载。Worker 将选中的技能交给 Pi `DefaultResourceLoader`，附件读取仍通过工作区授权。 [Agent Skills 规范](https://agentskills.io/specification) · [Pi Skill](https://docs.pi.dev/latest/skills)
-- **连接器。** 在「连接器」中启停 Context7 并测试连接。工作区启用后，聊天和简报会在任务明确提及 Context7，或命中软件文档查询规则时连接。可以用「查 Next.js 官方文档」自动触发，也可以在任务中明确写「用 Context7 查询」。工作台通过官方 Streamable HTTP 端点连接，仅将 `resolve-library-id` 和 `query-docs` 注册为 `deferred`，由 Agent 使用 `tool_search` 加载所需工具。可匿名使用。配置可选 API Key 时需在 Web 和 Worker 共用环境中设置至少 32 字符的独立随机 `P3_CREDENTIAL_SECRET`。凭据以工作区为绑定范围加密，保存后页面只显示是否已配置。每次调用前会重新校验连接配置。 [Context7 MCP](https://github.com/upstash/context7/blob/master/docs/resources/all-clients.mdx) · [Pi MCP](https://docs.pi.dev/latest/mcp)
+- **连接器。** 管理员在管理端启用 Context7 并给工作区绑定 API Key。工作台「连接器」显示生效状态并提供连接测试。启用后，聊天和简报可通过「查 Next.js 官方文档」或「用 Context7 查询」触发。工作台通过官方 Streamable HTTP 端点连接，仅将 `resolve-library-id` 和 `query-docs` 注册为 `deferred`，由 Agent 使用 `tool_search` 加载。凭据用 Web 和 Worker 共用的 `P3_CREDENTIAL_SECRET` 加密并绑定到工作区。每次调用前复核能力和当前凭据版本。 [配置步骤](gitflow-and-deploy.md#发布-a2-模型与能力配置) · [Context7 MCP](https://github.com/upstash/context7/blob/master/docs/resources/all-clients.mdx)
 - **记忆。** 可新增、编辑和删除偏好、事实和决定。每轮 Agent 运行前读取该工作区的记忆，优先使用偏好，事实和决定按标题与任务内容匹配，每轮最多召回 6 条。删除后的新对话和后台运行不会读取该记录。已生成的历史回复仍按会话记录保存。
 - **脚本。** Linux 沙箱就绪后，定时任务可选择「文本统计脚本」和工作区文本文件。手动、一次性和 Cron 调度共用 P2 队列和运行历史。脚本出具行数、字符数和字节数的 Markdown 结果。运行历史展示退出码，并提供可预览、下载和复制链接的产物卡片。只登记了随项目构建的 `text-summary`。
 
@@ -40,7 +40,7 @@ docker compose -f compose.yaml -f compose.sandbox.yaml --profile web up --build 
 - 官方 Context7 端点通过匿名握手，GLM 调用了文档工具并收到响应。带测试凭据的受控测试覆盖了数据库密文、请求头、响应脱敏、额外工具拒绝以及禁用后拦截后续调用。
 - GLM 新对话和后台简报均读取了中文偏好。删除后，两种入口的新运行均停止召回。后台任务继续使用固定的旧版本，停用该技能后运行显示技能不可用。
 - x86 隔离预检验证只读输入、工作目录外的文件及链接不可访问、容器断网、临时目录输出以及超时后清理父子进程和 cgroup。真实自动化入口验证了手动和一次性运行、退出码、Markdown 产物，以及关闭浏览器后任务仍完成。跨工作区取文件失败，停止监督程序后脚本入口关闭，API 拒绝创建脚本任务。
-- 从含旧会话和任务数据的 P2 数据库迁移到 P3，重复运行迁移后仍能读取旧数据。
+- 用两个独立账号验证技能、记忆和连接器配置只能在各自的工作区中读取。
 - Chrome 完成了导入带附件的技能、保存记忆、中英文切换和测试连接。iPhone 13 配置的 WebKit 打开了 P3 导航并查看已保存记忆。
 
 在同一 x86 主机，用相同镜像、systemd 单元和文本输入交替运行两个模式各 50 次。测量包含容器创建、脚本运行和容器清理。

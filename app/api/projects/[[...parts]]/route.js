@@ -1,5 +1,5 @@
 import {
-  createProject, listProjects, projectFile, projectMerge, projectView,
+  createProject, listProjects, projectBrowser, projectFile, projectMerge, projectView,
 } from "../../../../src/workbench/projects/projects.js";
 import { json, requestJson, workbenchHandler } from "../../../../src/workbench/http.js";
 import { RequestError } from "../../../../src/workbench/request.js";
@@ -13,6 +13,10 @@ export const GET = workbenchHandler(async (request, workspace, { parts = [] }) =
   if (parts.length === 1) return json(await projectView(workspace, id, query.get("session")));
   if (parts.length === 2 && resource === "file") {
     return json(await projectFile(workspace, id, query.get("path"), query.get("session")));
+  }
+  if (parts.length === 2 && ["directory", "preview", "html", "download"].includes(resource)) {
+    const result = await projectBrowser(workspace, id, query.get("session"), query.get("path") ?? "", resource);
+    return result instanceof Response ? result : json(result, 200, { "Cache-Control": "no-store" });
   }
   throw new RequestError("notFound", 404);
 });

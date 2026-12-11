@@ -1,8 +1,8 @@
 import { scopedDeepSeekWebExtension, webToolNames } from "./web-access.js";
 
-export function liveWebTools(searchKey) {
+export function liveWebTools(searchKey, authorize) {
   if (!searchKey) return { extensionFactories: [], extensionTools: [] };
-  return { extensionFactories: [scopedDeepSeekWebExtension(searchKey)], extensionTools: webToolNames };
+  return { extensionFactories: [scopedDeepSeekWebExtension(searchKey, authorize)], extensionTools: webToolNames };
 }
 
 export function sourceURL(value) {

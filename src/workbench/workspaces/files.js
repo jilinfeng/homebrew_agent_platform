@@ -1,3 +1,4 @@
+import { allowGrowth, lockStorage } from "../../resources/storage.js";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -68,7 +69,7 @@ export async function readWorkspaceFile(workspaceId, name) {
   return (await workspaceFileSnapshot(workspaceId, name)).content.replace(/^\uFEFF/, "");
 }
 
-export async function writeWorkspaceFile(workspaceId, name, content, expectedVersion) {
+export async function writeWorkspaceFile(workspaceId, name, content, expectedVersion, limit = null) {
   if (typeof content !== "string" || Buffer.byteLength(content) > maxFileBytes) throw new InvalidFile("fileTooLarge");
   const path = await filePath(workspaceId, name);
   const existing = await lstat(path, { bigint: true }).catch((error) => {
@@ -79,6 +80,7 @@ export async function writeWorkspaceFile(workspaceId, name, content, expectedVer
     throw new RequestError("workspaceFileConflict", 409);
   }
 
+  await allowGrowth(workspaceId, limit, Buffer.byteLength(content) - Number(existing?.size ?? 0));
   const temporary = join(await fileDirectory(workspaceId), `.${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, content, { flag: "wx", mode: 0o600 });
@@ -96,7 +98,8 @@ export async function saveWorkspaceFile(workspaceId, name, content, { expectedVe
   return transaction(client, async (connection) => {
     await connection.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 5159))", [`${workspaceId}/${name}`]);
     await authorize?.(connection);
-    return writeWorkspaceFile(workspaceId, name, content, expectedVersion);
+    const limit = await lockStorage(connection, workspaceId);
+    return writeWorkspaceFile(workspaceId, name, content, expectedVersion, limit);
   });
 }
 
@@ -126,7 +129,7 @@ export function workspaceTools(workspaceId, save = saveWorkspaceFile) {
     {
       name: "write_workspace_file",
       label: "Write workspace file",
-      description: "Save text under a file name in the current workspace. Use only when the user asks to create or update a workspace file.",
+      description: "Request approval to save text to the current workspace. Use only when the user explicitly asks to create or update a workspace file.",
       parameters: Type.Object({ name, content: Type.String({ maxLength: maxFileBytes }) }),
       async execute(_id, args) {
         await save(workspaceId, args.name, args.content);

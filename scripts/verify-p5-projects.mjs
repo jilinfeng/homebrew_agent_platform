@@ -13,8 +13,8 @@ export async function testProjects({ http, json, chat, chatRun, eventually, owne
   const files = (project, owner = ownerA) => json(projectURL(project), owner);
   const create = (name, git, initial) => json("/api/projects",
     { ...ownerA, data: { name, git, files: initial }, expect: 201 });
-  const launch = (project, steps, session, options) => chat(ownerA.account, ownerA.workspace,
-    "P5 sandbox fixture " + JSON.stringify({ tenant: "a", steps, ...options }), session, false, project.id);
+  const launch = (project, steps, session, options) => chat(ownerA.account,
+    "P5 sandbox fixture " + JSON.stringify({ account: "a", steps, ...options }), session, project.id);
   const open = async (project, steps, session) => {
     const turn = await launch(project, steps, session);
     const result = await eventually(() => chatRun(turn, ownerA), ({ status }) => ["completed", "failed"].includes(status));
@@ -47,7 +47,7 @@ export async function testProjects({ http, json, chat, chatRun, eventually, owne
   await http(projectURL(plain), { ...ownerB, expect: 404 });
   await http("/api/chat", { ...ownerB, data: { id: crypto.randomUUID(), runId: crypto.randomUUID(),
     prompt: "workspace boundary", model: "qwen", projectId: plain.id }, expect: 404 });
-  console.log("Ordinary project writes and deletion persist across authorized chats and remain isolated from other projects and tenants");
+  console.log("Ordinary project writes and deletion persist across authorized chats and remain isolated from other projects and workspaces");
 
   const tracked = await create("Git shared project", true, [{ path, content: "original\n" },
     { path: "tests/removed.py", content: "old tests\n" }]);
@@ -70,6 +70,9 @@ export async function testProjects({ http, json, chat, chatRun, eventually, owne
     await merge(tracked, a.id, "preview", {}, 409);
     await http("/api/workbench/runs/" + writing.runId + "/cancel", { ...ownerA, data: {} });
     await eventually(() => chatRun(writing, ownerA), ({ status }) => status === "cancelled");
+    assert.equal(await get(tracked, "cancelled.txt", a.id), "saved before cancellation");
+    const draft = await json(projectURL(tracked) + "?session=" + a.id, ownerA);
+    assert(draft.files.includes("cancelled.txt"));
     await open(tracked, [read("cancelled.txt", "saved before cancellation"), run("rm cancelled.txt")], a.id);
   } finally {
     if (peer.exitCode === null && peer.signalCode === null) {

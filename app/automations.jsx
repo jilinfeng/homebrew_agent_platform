@@ -6,7 +6,9 @@ import { clientUUID } from "./client-uuid.js";
 import { ArtifactCards } from "./artifacts.jsx";
 import { automationCopy } from "./automation-copy.js";
 import { capabilityCopy } from "./capability-copy.js";
+import { translations } from "./i18n.js";
 import { SkillOptions } from "./capabilities.jsx";
+import { DirectoryTree, executionCopy, InputVersions } from "./project-files-drawer.jsx";
 
 const endpoint = "/api/automations";
 
@@ -16,10 +18,46 @@ function timeLabel(value, locale, timeZone) {
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone }).format(instant);
 }
 
-function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave }) {
+function TaskExecution({ projects, locale, api, value, onChange, busy }) {
+  const copy = executionCopy[locale];
+  const [choosing, setChoosing] = useState(false);
+  return <div className="automation-wide task-execution">
+    <label>{locale === "en" ? "Project" : "项目"}<select value={value.projectId ?? ""}
+      disabled={busy} onChange={(event) => {
+        setChoosing(false);
+        onChange({ projectId: event.target.value || null, workDir: "", inputs: [] });
+      }}>
+      <option value="">{copy.temporary}</option>
+      {projects.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+    </select></label>
+    {value.projectId && <button type="button" className="artifact-action" disabled={busy} aria-expanded={choosing}
+      onClick={() => setChoosing(!choosing)}>{copy.directory} · {value.workDir || copy.root}</button>}
+    {value.projectId && choosing && <DirectoryTree key={value.projectId} api={api} copy={copy} project={value.projectId} root=""
+      onChoose={(workDir) => { onChange({ ...value, workDir }); setChoosing(false); }} />}
+    <InputVersions api={api} locale={locale} project={value.projectId} value={value.inputs} disabled={busy}
+      onChange={(inputs) => onChange({ ...value, inputs })} />
+  </div>;
+}
+
+function executionPayload({ projectId, workDir, inputs }) {
+  return { projectId, workDir, artifactIds: inputs.map(({ id }) => id) };
+}
+
+function EditExecution({ task, projects, locale, api, busy, onSave }) {
+  const [value, onChange] = useState({ projectId: task.project_id, workDir: task.work_dir, inputs: task.inputs });
+  return <form className="automation-form" onSubmit={(event) => { event.preventDefault(); onSave(executionPayload(value)); }}>
+    <TaskExecution {...{ projects, locale, api, value, onChange, busy }} />
+    <button type="submit" className="automation-primary" disabled={busy}>{executionCopy[locale].saved}</button>
+  </form>;
+}
+
+function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave, projects, locale, draftInput }) {
   const [kind, setKind] = useState("cron");
   const [script, setScript] = useState(false);
   const [files, setFiles] = useState(null);
+  const [execution, setExecution] = useState({
+    projectId: draftInput?.projectId ?? null, workDir: "", inputs: draftInput ? [draftInput] : [],
+  });
 
   useEffect(() => {
     if (!script) return;
@@ -42,6 +80,7 @@ function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave }) 
       data.scriptId = "text-summary";
       data.model = "qwen";
     }
+    if (!script && projects) Object.assign(data, executionPayload(execution));
     data.skillVersionId ||= null;
     onSave(data);
   }
@@ -60,14 +99,21 @@ function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave }) 
           {files?.map((name) => <option key={name}>{name}</option>)}
         </select>
       </label> : <>
-        <label className="automation-wide">{copy.topic}<textarea name="topic" maxLength={1000} rows={2} /></label>
+        <label className="automation-wide">{execution.projectId || execution.inputs.length ? executionCopy[locale].objective : copy.topic}
+          <textarea name="topic" maxLength={1000} rows={2} /></label>
         <label>{copy.model}
-          <select name="model">{models.map(([id, name]) => <option value={id} key={id}>{name}</option>)}</select>
+          <select name="model" key={capabilities?.modelOptions?.defaultModel} defaultValue={
+            models.find(([id, , configured]) => configured && id === capabilities?.modelOptions?.defaultModel)?.[0] ??
+              models.find(([, , configured]) => configured)?.[0]}>
+            {models.map(([id, name, configured]) => <option value={id} key={id} disabled={!configured}>{name}
+              {!configured && ` · ${translations[locale].modelNotConfigured}`}</option>)}
+          </select>
         </label>
         {capabilities?.skills.some(({ enabled }) => enabled) && <label>{skillCopy.selectSkill}
           <select name="skillVersionId"><SkillOptions skills={capabilities.skills} copy={skillCopy} /></select>
         </label>}
       </>}
+      {!script && projects && <TaskExecution {...{ projects, locale, api, busy }} value={execution} onChange={setExecution} />}
       <label>{copy.cadence}
         <select name="kind" value={kind} onChange={(event) => setKind(event.target.value)}>
           {Object.entries(copy.kind).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
@@ -80,17 +126,19 @@ function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave }) 
         </>
       )}
       {kind === "once" && <label>{copy.time} ({clientZone})<input name="fireAt" type="datetime-local" required /></label>}
-      <button className="automation-primary" type="submit" disabled={busy || (script && !files?.length)}>{copy.save}</button>
+      <button className="automation-primary" type="submit" disabled={busy || (script ? !files?.length : !models.some(([, , configured]) => configured))}>{copy.save}</button>
     </form>
   );
 }
 
-export default function AutomationPanel({ api, locale, models, highlight, onPreviewArtifact, capabilities, canManage }) {
+export default function AutomationPanel({ api, locale, models, highlight, onShowAll, onPreviewArtifact, onOpenRun, capabilities, projects, draftInput, clearDraftInput }) {
   const copy = automationCopy[locale];
+  const runCopy = executionCopy[locale];
   const skillCopy = capabilityCopy[locale];
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [openForm, setOpenForm] = useState(false);
+  const [editing, setEditing] = useState(null);
   const [section, setSection] = useState(highlight ? "runs" : "tasks");
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(null);
@@ -100,11 +148,20 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
   const pendingRuns = useRef(new Map());
 
   useEffect(() => {
+    if (draftInput) {
+      formRequest.current = null;
+      setOpenForm(true);
+      setSection("tasks");
+    }
+  }, [draftInput]);
+
+  useEffect(() => {
     const controller = new AbortController();
     let next;
     async function refresh() {
       try {
-        const history = await api(endpoint, { signal: controller.signal });
+        const history = await api(highlight ? `${endpoint}/runs/${encodeURIComponent(highlight)}` : endpoint,
+          { signal: controller.signal });
         if (!controller.signal.aborted) {
           setData(history);
           setError((value) => value === "historyUnavailable" ? "" : value);
@@ -117,7 +174,7 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
     }
     void refresh();
     return () => { controller.abort(); clearTimeout(next); };
-  }, [api, version]);
+  }, [api, version, highlight]);
 
   async function update(url, payload, done) {
     if (inFlight.current) return;
@@ -143,6 +200,7 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
     }, () => {
       formRequest.current = null;
       setOpenForm(false);
+      clearDraftInput();
     });
   }
 
@@ -171,16 +229,21 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
       <section className="automation-content" aria-labelledby="automation-title">
         <div className="automation-heading">
           <h1 id="automation-title">{copy.title}</h1>
-          {canManage && <button type="button" className="automation-primary" onClick={() => setOpenForm((open) => !open)}>
+          {highlight ? <button type="button" className="automation-button" onClick={onShowAll}>{copy.history}</button> :
+          <button type="button" className="automation-primary" onClick={() => {
+            if (openForm) clearDraftInput();
+            setOpenForm(!openForm);
+          }}>
             {openForm ? copy.close : <><Plus size={16} />{copy.newTask}</>}
           </button>}
         </div>
-        {canManage && openForm && <TaskForm copy={copy} skillCopy={skillCopy} models={models} busy={busy} onSave={newTask} capabilities={capabilities} api={api} />}
-        {error && <p role="status" className="chat-notice">{skillCopy.errors[error] || copy.errors[error] || copy.errors.unavailable}</p>}
-        <div className="automation-tabs">
+        {openForm && <TaskForm key={draftInput?.id ?? "new"} {...{ copy, skillCopy, models, busy, capabilities, api, projects, locale, draftInput }}
+          onSave={newTask} />}
+        {error && <p role="status" className="chat-notice">{runCopy[error] || skillCopy.errors[error] || copy.errors[error] || copy.errors.unavailable}</p>}
+        {!highlight && <div className="automation-tabs">
           <button type="button" className="automation-button" aria-pressed={section === "tasks"} onClick={() => setSection("tasks")}>{copy.taskList}</button>
           <button type="button" className="automation-button" aria-pressed={section === "runs"} onClick={() => setSection("runs")}>{copy.history}</button>
-        </div>
+        </div>}
         {!data ? <p role="status" className="automation-empty">{copy.loading}</p> : section === "tasks" ? (
           data.tasks.length ? <ul className="automation-list">{data.tasks.map((task) => (
             <li key={task.id} className="automation-card">
@@ -188,12 +251,17 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
                 <div>
                   <h2>{task.title}</h2>
                   <p>{copy.kind[task.kind]} · {copy.status[task.status]}
+                    {task.ops_paused && ` · ${copy.opsPaused}`}
                     {task.script_id && ` · ${skillCopy.textSummary}`}
                     {task.cron && ` · ${task.cron} · ${task.timezone}`}
                     {task.fire_at && ` · ${timeLabel(task.fire_at, locale, task.timezone)} · ${task.timezone}`}
                   </p>
+                  {task.project_id && <p>{projects?.find(({ id }) => id === task.project_id)?.name} · {task.work_dir || runCopy.root}</p>}
+                  {task.inputs?.length > 0 && <p>{runCopy.inputs} · {task.inputs.map(({ name, sha256 }) => `${name} (${sha256.slice(0, 8)})`).join(" · ")}</p>}
                 </div>
-                {canManage && <div className="automation-controls">
+                <div className="automation-controls">
+                  {projects && !task.script_id && <button type="button" className="automation-button"
+                    aria-expanded={editing === task.id} onClick={() => setEditing(editing === task.id ? null : task.id)}>{runCopy.configure}</button>}
                   {task.kind !== "manual" && task.status !== "finished" && (
                     <button type="button" className="automation-button" disabled={busy}
                       onClick={() => update(`${endpoint}/tasks/${task.id}/${task.status === "paused" ? "resume" : "pause"}`, {})}>
@@ -204,8 +272,10 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
                     onClick={() => runTask(task.id)}>
                     {copy.run}
                   </button>
-                </div>}
+                </div>
               </div>
+              {projects && editing === task.id && <EditExecution key={task.id} {...{ task, projects, locale, api, busy }}
+                onSave={(payload) => update(`${endpoint}/tasks/${task.id}/execution`, payload, () => setEditing(null))} />}
             </li>
           ))}</ul> : <p className="automation-empty">{copy.none}</p>
         ) : (
@@ -214,12 +284,16 @@ export default function AutomationPanel({ api, locale, models, highlight, onPrev
               <div className="automation-row">
                 <div>
                   <h2>{run.title}</h2>
-                  <p>{copy.status[run.status]} · {copy.source[run.source]} · {timeLabel(run.scheduled_for || run.created_at, locale)}
+                  <p>{runCopy[run.approval_state] || copy.status[run.status]} · {copy.source[run.source]} · {timeLabel(run.scheduled_for || run.created_at, locale)}
                     {run.script_exit_code != null && ` · ${skillCopy.exitCode} ${run.script_exit_code}`}</p>
-                  {(run.error || run.status === "skipped") && <p className="automation-error">{skillCopy.errors[run.error] || copy.errors[run.error || "skipped"] || copy.errors.unavailable}</p>}
+                  {(run.error || run.status === "skipped") && <p className="automation-error">
+                    {runCopy[run.error] || skillCopy.errors[run.error] || copy.errors[run.error || "skipped"] ||
+                      translations[locale].errors[run.error] || copy.errors.unavailable}</p>}
                 </div>
                 <div className="automation-controls">
-                  {canManage && ["queued", "running"].includes(run.status) && (
+                  {run.execution_session && <button type="button" className="automation-button"
+                    onClick={() => onOpenRun(run.execution_session)}>{runCopy.details}</button>}
+                  {["queued", "running"].includes(run.status) && (
                     <button type="button" className="automation-button" disabled={busy || cancelling === run.id}
                       onClick={() => update(`${endpoint}/runs/${run.id}/cancel`, {}, () => setCancelling(run.id))}>
                       {cancelling === run.id ? copy.cancelRequested : copy.cancel}
