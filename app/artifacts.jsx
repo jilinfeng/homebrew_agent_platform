@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Download, Eye, FileText, Link2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Download, Eye, FileText, Link2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -83,49 +83,57 @@ function CSVPreview({ rows, truncated, copy }) {
   );
 }
 
-export function ArtifactDialog({ id, locale, api, onClose, markdownComponents }) {
+export function FilePreview({ detail, preview, loading, failed, html, locale, markdownComponents }) {
   const copy = labels[locale];
-  const dialog = useRef(null);
+  if (failed) return <p role="status">{copy.error}</p>;
+  if (loading || (!preview && detail?.format !== "html")) return <p role="status">{copy.loading}</p>;
+  if (detail.format === "html") return <iframe className="artifact-frame" title={detail.name} src={html} sandbox="" referrerPolicy="no-referrer" />;
+  if (detail.format === "csv") return <CSVPreview {...preview} copy={copy} />;
+  if (detail.format === "md") return <div className="assistant-content">
+    <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]} components={{
+      ...markdownComponents,
+      img: ({ alt }) => <span>{alt}</span>,
+    }}>{preview.content}</ReactMarkdown>
+  </div>;
+  return <pre className="artifact-text">{preview.content}</pre>;
+}
+
+export function ArtifactPreview({ id, locale, api, markdownComponents, onUse }) {
+  const copy = labels[locale];
   const [detail, setDetail] = useState(null);
   const [preview, setPreview] = useState(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    const element = dialog.current;
-    element.showModal();
-    return () => element.close();
-  }, []);
-
-  useEffect(() => {
     const controller = new AbortController();
     const options = { signal: controller.signal };
     api(endpoint(id), options).then(async (artifact) => {
-      setDetail(artifact);
-      if (artifact.format !== "html") setPreview(await api(`${endpoint(id)}/preview`, options));
+      if (!controller.signal.aborted) setDetail(artifact);
+      if (artifact.format !== "html") {
+        const data = await api(`${endpoint(id)}/preview`, options);
+        if (!controller.signal.aborted) setPreview(data);
+      }
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [api, id]);
 
   return (
-    <dialog ref={dialog} className="search-dialog artifact-dialog" aria-labelledby="artifact-title"
-      onCancel={onClose} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <header className="dialog-field">
-        <FileText size={19} aria-hidden="true" />
-        <strong id="artifact-title">{detail?.name || copy.preview}</strong>
-        <button className="icon-button dialog-close" type="button" onClick={onClose} aria-label={copy.close}><X size={19} /></button>
-      </header>
+    <section>
+      {detail && <header className="drawer-file-heading">
+        <strong>{detail.name}</strong>
+        <small>{detail.format.toUpperCase()} · {detail.size} B · {detail.createdAt && new Date(detail.createdAt).toLocaleString(locale)}</small>
+        {detail.runTitle && <small title={detail.runId}>{detail.runTitle}</small>}
+        {detail.sourcePath && <small>{detail.sourcePath}</small>}
+        {detail.sha256 && <code title={detail.sha256}>SHA-256 {detail.sha256}</code>}
+      </header>}
       <div className="artifact-preview-body">
-        {failed ? <p role="status">{copy.error}</p> : detail?.format === "html" ? (
-          <iframe className="artifact-frame" title={detail.name} src={`${endpoint(id)}/preview`} sandbox="" referrerPolicy="no-referrer" />
-        ) : !preview ? <p role="status">{copy.loading}</p> : detail.format === "csv" ? (
-          <CSVPreview {...preview} copy={copy} />
-        ) : detail.format === "md" ? (
-          <div className="assistant-content">
-            <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]} components={markdownComponents}>{preview.content}</ReactMarkdown>
-          </div>
-        ) : <pre className="artifact-text">{preview.content}</pre>}
+        <FilePreview detail={detail} preview={preview} failed={failed} html={`${endpoint(id)}/preview`}
+          locale={locale} markdownComponents={markdownComponents} />
       </div>
-      {detail && <footer className="artifact-dialog-footer artifact-actions"><DownloadLink id={id} copy={copy} /><CopyLink id={id} copy={copy} /></footer>}
-    </dialog>
+      {detail && <footer className="artifact-dialog-footer artifact-actions"><DownloadLink id={id} copy={copy} /><CopyLink id={id} copy={copy} />
+        {onUse && <button className="artifact-action" type="button" onClick={() => onUse(detail)}>
+          {locale === "en" ? "Use as input" : "用作输入"}</button>}
+      </footer>}
+    </section>
   );
 }

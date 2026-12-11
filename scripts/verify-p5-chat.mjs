@@ -13,7 +13,7 @@ const file = (name) => `${api}/files?name=${encodeURIComponent(name)}`;
 const download = (id) => `${api}/artifacts/${id}/download`;
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const step = (name, args, expect, delay) => ({ name, args, expect, delay });
-const fixture = (tenant, steps, checks) => "P5 sandbox fixture " + JSON.stringify({ tenant, steps, ...checks });
+const fixture = (account, steps, checks) => "P5 sandbox fixture " + JSON.stringify({ account, steps, ...checks });
 const container = ({ runId }) => `p5-chat-${runId.replaceAll("-", "")}`;
 
 async function liveSandbox(run) {
@@ -31,12 +31,10 @@ async function liveSandbox(run) {
 
 async function remainingStage(run) {
   const root = process.env.P5_ARTIFACT_STAGING_DIR;
-  for (const tenant of await readdir(root)) {
-    if (!/^[0-9a-f-]{36}$/.test(tenant)) continue;
-    for (const workspace of await readdir(join(root, tenant)).catch(() => [])) {
-      const path = join(root, tenant, workspace, run.runId);
-      if (await stat(path).catch(() => null) || await stat(path + ".ext2").catch(() => null)) return true;
-    }
+  for (const workspace of await readdir(root)) {
+    if (!/^[0-9a-f-]{36}$/.test(workspace)) continue;
+    const path = join(root, workspace, run.runId);
+    if (await stat(path).catch(() => null) || await stat(path + ".ext2").catch(() => null)) return true;
   }
   return false;
 }
@@ -44,11 +42,6 @@ async function remainingStage(run) {
 async function sandboxMounts(run) {
   const { stdout } = await execute("docker", ["inspect", "--format", "{{json .Mounts}}", container(run)]);
   return JSON.parse(stdout);
-}
-
-async function presentOutput(run, path) {
-  const output = (await sandboxMounts(run).catch(() => [])).find(({ Destination }) => Destination === "/run-output");
-  return output && await stat(join(output.Source, "output", path)).catch(() => null);
 }
 
 async function childPid(run) {
@@ -68,9 +61,9 @@ async function stopped(child) {
   }
 }
 
-export async function testChatSandbox({ http, json, chat, chatRun, eventually, ownerA, ownerB, member, startWorker, restartWorker }) {
-  const scenario = (owner, tenant, steps, options = {}) => chat(owner.account, owner.workspace,
-    fixture(tenant, steps, options), options.chatId, options.projectId);
+export async function testChatSandbox({ http, json, chat, chatRun, eventually, ownerA, ownerB, startWorker, restartWorker }) {
+  const scenario = (owner, account, steps, options = {}) => chat(owner.account,
+    fixture(account, steps, options), options.chatId, options.projectId);
   const finish = async (run, owner, status = "completed") => {
     const outcome = await eventually(() => chatRun(run, owner), ({ status }) => ["completed", "cancelled", "failed"].includes(status));
     assert.equal(outcome.status, status, JSON.stringify(outcome));
@@ -173,7 +166,7 @@ export async function testChatSandbox({ http, json, chat, chatRun, eventually, o
   await json(`${api}/files`, { ...ownerA, data: { name: "race.txt", content: "concurrent edit" } });
   await finish(race, ownerA);
   assert.equal(await (await http(file("race.txt"), ownerA)).text(), "concurrent edit");
-  console.log("Real chat sandbox tool chain, private files, optimistic save, immutable artifact, tenant-specific model keys and authorized imports passed");
+  console.log("Real chat sandbox tool chain, private files, optimistic save, immutable artifact, workspace-specific model keys and authorized imports passed");
 
   const project = await json("/api/projects", { ...ownerA, data: { name: "Versioned output" }, expect: 201 });
   const versions = await scenario(ownerA, "a", [
@@ -204,18 +197,12 @@ export async function testChatSandbox({ http, json, chat, chatRun, eventually, o
 
   const slow = [step("bash", { command: "printf started > /output/started; sleep 60" })];
   const cancellation = await scenario(ownerA, "a", slow);
-  await eventually(() => presentOutput(cancellation, "started"), Boolean);
   const cancelPid = await eventually(() => childPid(cancellation), Boolean);
   await http(`${api}/runs/${cancellation.runId}/cancel`, { ...ownerA, data: {} });
-  await finish(cancellation, ownerA, "cancelled");
+  const cancelled = await finish(cancellation, ownerA, "cancelled");
+  assert.equal(cancelled.error, "approvalOutcomeUnknown");
+  assert.equal(cancelled.approvalRecords.at(-1).outcome, "unknown");
   await eventually(() => stat("/proc/" + cancelPid).catch(() => null), (entry) => !entry);
-  await member(ownerA.account, ownerA.workspace, "member-a", "member");
-  const revoked = await scenario({ ...ownerA, account: "member-a" }, "a", slow);
-  await eventually(() => presentOutput(revoked, "started"), Boolean);
-  const revokePid = await eventually(() => childPid(revoked), Boolean);
-  await member(ownerA.account, ownerA.workspace, "member-a", "remove");
-  await finish(revoked, ownerA, "cancelled");
-  await eventually(() => stat("/proc/" + revokePid).catch(() => null), (entry) => !entry);
   const timed = await scenario(ownerB, "b", [
     step("bash", { command: "sleep 60" }, '"timedOut":true'),
     step("read", { name: "probe.txt" }, "chatSandboxUnavailable"),
@@ -223,7 +210,7 @@ export async function testChatSandbox({ http, json, chat, chatRun, eventually, o
   const timeoutPid = await eventually(() => childPid(timed), Boolean);
   await finish(timed, ownerB);
   await eventually(() => stat("/proc/" + timeoutPid).catch(() => null), (entry) => !entry);
-  console.log("Real sandbox cancellation, member revocation and command timeout reclaimed task containers");
+  console.log("Real sandbox cancellation and command timeout reclaimed task containers");
 
   const admin = new pg.Client();
   await admin.connect();

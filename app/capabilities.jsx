@@ -24,7 +24,7 @@ async function encodeAttachments(files, directory) {
   })));
 }
 
-function Skills({ skills, copy, busy, mutate, refresh, canManage }) {
+function Skills({ skills, copy, busy, mutate, refresh }) {
   const [importing, setImporting] = useState(false);
 
   function submit(event) {
@@ -48,11 +48,11 @@ function Skills({ skills, copy, busy, mutate, refresh, canManage }) {
   return <>
     <div className="automation-heading capability-subheading">
       <h2>{copy.versions}</h2>
-      {canManage && <button type="button" className="automation-primary" onClick={() => setImporting(!importing)}>
+      <button type="button" className="automation-primary" onClick={() => setImporting(!importing)}>
         {importing ? copy.cancel : copy.import}
-      </button>}
+      </button>
     </div>
-    {canManage && importing && <form className="automation-form" onSubmit={submit}>
+    {importing && <form className="automation-form" onSubmit={submit}>
       <label>{copy.skillFile}<input name="markdown" type="file" accept=".md,text/markdown,text/plain" required /></label>
       <label>{copy.version}<input name="version" required maxLength={40} placeholder="1.0.0" /></label>
       <label className="automation-wide">{copy.keywords}<input name="keywords" maxLength={620} /></label>
@@ -72,9 +72,9 @@ function Skills({ skills, copy, busy, mutate, refresh, canManage }) {
               {skill.manualOnly ? ` · ${copy.manualOnly}` : skill.keywords.length ? ` · ${skill.keywords.join(" · ")}` : ""}
             </p>
           </div>
-          {canManage && <button type="button" className="automation-button" disabled={busy} onClick={() => mutate(() =>
+          <button type="button" className="automation-button" disabled={busy} onClick={() => mutate(() =>
             refresh(`${endpoint}/skills/${skill.name}`, { method: "PATCH", data: { enabled: !skill.enabled } })
-          )}>{skill.enabled ? copy.disable : copy.enable}</button>}
+          )}>{skill.enabled ? copy.disable : copy.enable}</button>
         </div>
         {skill.attachments.length > 0 && <div className="capability-attachments">
           {skill.attachments.map((path) => <a className="automation-button" key={path} download
@@ -85,41 +85,15 @@ function Skills({ skills, copy, busy, mutate, refresh, canManage }) {
   </>;
 }
 
-function Connection({ connection, copy, busy, mutate, refresh, api, canManage }) {
-  function submit(event) {
-    event.preventDefault();
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
-    const data = { enabled: form.has("enabled") };
-    if (form.has("removeCredential")) data.credential = null;
-    else if (form.get("credential")) data.credential = form.get("credential");
-    void mutate(async () => {
-      await refresh(endpoint + "/context7", { method: "PATCH", data });
-      formElement.elements.credential.value = "";
-      if (formElement.elements.removeCredential) formElement.elements.removeCredential.checked = false;
-    });
-  }
-
+function Connection({ connection, copy, busy, mutate, api }) {
   return <div className="capability-connection">
     <h2>Context7</h2>
     <p>{copy.contextDescription}</p>
     <div className="capability-attachments">{connection.tools.map((tool) => <code key={tool}>{tool}</code>)}</div>
-    {canManage ? <form key={connection.enabled + ":" + connection.hasCredential} className="automation-form" onSubmit={submit}>
-      <label className="automation-wide capability-checkbox"><input type="checkbox" name="enabled" defaultChecked={connection.enabled} />{copy.enable}</label>
-      <label className="automation-wide">{copy.credential}
-        <input type="password" name="credential" maxLength={512} autoComplete="new-password"
-          placeholder={connection.hasCredential ? copy.replaceCredential : ""} />
-      </label>
-      <p>{connection.hasCredential ? copy.credentialSaved : copy.anonymous}</p>
-      {connection.hasCredential && <label className="capability-checkbox">
-        <input type="checkbox" name="removeCredential" />{copy.clearCredential}
-      </label>}
-      <div className="capability-attachments automation-wide">
-        <button className="automation-primary" disabled={busy}>{copy.save}</button>
-        <button type="button" className="automation-button" disabled={busy || !connection.enabled}
-          onClick={() => mutate(() => api(endpoint + "/context7/check", { data: {} }), "connected")}>{copy.checkConnection}</button>
-      </div>
-    </form> : <p>{connection.enabled ? copy.enabled : copy.disabled}</p>}
+    <p>{connection.enabled ? copy.enabled : connection.hasCredential ? copy.disabled : copy.credentialMissing}</p>
+    <p>{copy.managedByAdmin}</p>
+    <button type="button" className="automation-button" disabled={busy || !connection.enabled}
+      onClick={() => mutate(() => api(endpoint + "/context7/check", { data: {} }), "connected")}>{copy.checkConnection}</button>
   </div>;
 }
 
@@ -170,7 +144,7 @@ function Memory({ memories, copy, busy, mutate, refresh }) {
   </>;
 }
 
-export default function Capabilities({ api, locale, capabilities, reload, canManage }) {
+export default function Capabilities({ api, locale, capabilities, reload }) {
   const copy = capabilityCopy[locale];
   const [tab, setTab] = useState("skills");
   const [connection, setConnection] = useState(null);
@@ -222,9 +196,9 @@ export default function Capabilities({ api, locale, capabilities, reload, canMan
       {error ? <p role="status" className="chat-notice">{copy.errors[error] || copy.capabilityError}</p>
         : message && <p role="status" className="automation-empty">{copy[message]}</p>}
       {tab === "skills" ? (capabilities
-        ? <Skills canManage={canManage} skills={capabilities.skills} copy={copy} busy={busy} mutate={mutate} refresh={refresh} />
+        ? <Skills skills={capabilities.skills} copy={copy} busy={busy} mutate={mutate} refresh={refresh} />
         : <p className="automation-empty">{copy.loading}</p>)
-        : tab === "connectors" ? (connection && <Connection canManage={canManage} connection={connection} copy={copy} busy={busy} mutate={mutate} refresh={refresh} api={api} />)
+        : tab === "connectors" ? (connection && <Connection connection={connection} copy={copy} busy={busy} mutate={mutate} api={api} />)
         : memories && <Memory memories={memories} copy={copy} busy={busy} mutate={mutate} refresh={refresh} />}
     </section>
   </div>;

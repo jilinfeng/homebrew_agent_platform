@@ -1,10 +1,6 @@
-CREATE TABLE IF NOT EXISTS p1_tenants (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  owner_id text NOT NULL UNIQUE REFERENCES "user"(id) ON DELETE CASCADE
-);
 CREATE TABLE IF NOT EXISTS p1_workspaces (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  tenant_id uuid NOT NULL UNIQUE REFERENCES p1_tenants(id) ON DELETE CASCADE
+  user_id text NOT NULL UNIQUE REFERENCES "user"(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS p1_sessions (
   id uuid PRIMARY KEY,

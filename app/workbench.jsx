@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  ArrowDownRight, ArrowUp, Brain, CalendarDays, ChevronRight, FolderOpen, House, Languages, LibraryBig, ListTodo, LogOut,
-  Mail, Menu, MessageCircle, Plus, Search, Sparkles, Square, X,
+  ArrowDownRight, ArrowUp, Bell, Brain, CalendarDays, ChevronRight, FolderOpen, House, Languages, LibraryBig, ListTodo, LogOut,
+  Mail, Menu, MessageCircle, PanelRightOpen, Plus, Search, Sparkles, Square, X,
 } from "lucide-react";
 import { brandName, defaultLocale, isLocale, translations } from "./i18n.js";
 import AutomationPanel from "./automations.jsx";
@@ -13,14 +13,14 @@ import Capabilities, { SkillOptions } from "./capabilities.jsx";
 import { capabilityCopy } from "./capability-copy.js";
 import { automationCopy } from "./automation-copy.js";
 import { clientUUID } from "./client-uuid.js";
-import MembersDialog, { memberCopy } from "./members.jsx";
 import { ToolApproval, ToolApprovalHistory } from "./tool-approval.jsx";
-import { ArtifactCards, ArtifactDialog } from "./artifacts.jsx";
+import { ArtifactCards } from "./artifacts.jsx";
+import { executionCopy, InputVersions, ProjectFilesDrawer } from "./project-files-drawer.jsx";
 import { defaultThinkingLevels, thinkingLevels } from "../src/agent-runtime/model-options.js";
 import Projects, { projectCopy, useProjectDirectory } from "./projects.jsx";
+import Notifications, { notificationCopy } from "./notifications.jsx";
 
 const localeKey = "agent-workbench:locale";
-const previewKey = "home-agent-workbench:v1";
 const activeStatuses = ["queued", "running"];
 const modelLabels = [
   ["deepseek", "DeepSeek Flash"],
@@ -38,7 +38,8 @@ function recentTime(value, locale, copy) {
   return new Intl.DateTimeFormat(locale, { month: "numeric", day: "numeric" }).format(date);
 }
 
-function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, onAutomation, automation, onCapabilities, capabilities, importPreview, importing, locale, copy, workspaces, workspace, onWorkspace, onMembers, onProjects, projects }) {
+function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, onAutomation, automation, onCapabilities,
+  capabilities, locale, copy, onProjects, projects, notifications, onNotifications }) {
   return (
     <>
       {open && <button className="nav-backdrop" aria-label={copy.closeNavigation} onClick={onClose} />}
@@ -55,15 +56,6 @@ function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, on
         </button>
 
         <nav className="feature-links" aria-label={copy.features}>
-          <label className="section-label" htmlFor="workspace-picker">{copy.workspace}</label>
-          <select id="workspace-picker" className="workspace-picker" value={workspace?.id ?? ""}
-            disabled={importing || !workspace} onChange={(event) => onWorkspace(event.target.value)}>
-            {!workspace && <option value="">{memberCopy[locale].noWorkspace}</option>}
-            {workspaces.map((item) => <option key={item.id} value={item.id}>
-              {item.personal ? memberCopy[locale].personal : item.name} · {memberCopy[locale][item.role]}
-            </option>)}
-          </select>
-          {onMembers && <button type="button" className="feature-link" onClick={onMembers}>{memberCopy[locale].title}</button>}
           {onProjects && <button type="button" className="feature-link projects-entry" aria-current={projects ? "page" : undefined} onClick={onProjects}>
             <FolderOpen size={17} strokeWidth={1.7} /><span>{projectCopy[locale].title}</span>
           </button>}
@@ -72,6 +64,9 @@ function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, on
           </button>
           <button type="button" className="feature-link" aria-current={capabilities ? "page" : undefined} onClick={onCapabilities}>
             <Sparkles size={17} strokeWidth={1.7} /><span>{capabilityCopy[locale].title}</span>
+          </button>
+          <button type="button" className="feature-link" aria-current={notifications ? "page" : undefined} onClick={onNotifications}>
+            <Bell size={17} strokeWidth={1.7} /><span>{notificationCopy[locale].title}</span>
           </button>
           <button type="button" className="feature-link" disabled>
             <LibraryBig size={17} strokeWidth={1.7} /><span>{copy.links[2]}<small>{copy.pending}</small></span>
@@ -89,9 +84,6 @@ function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, on
           )) : <p className="empty-recents">{copy.recentEmpty}</p>}
         </section>
 
-        {importPreview && <button type="button" className="search-entry" disabled={importing} onClick={importPreview}>
-          {copy.importPreview}
-        </button>}
         <div className="workspace-label">
           <span className="workspace-icon"><House size={16} strokeWidth={1.75} /></span>
           <span><strong>{copy.localWorkspace}</strong><small>{copy.savedLocally}</small></span>
@@ -142,7 +134,7 @@ function SearchDialog({ onClose, onSelect, locale, copy, api }) {
   );
 }
 
-function Composer({ draft, inputRef, generating, canStop, busy, model, models, onModel, thinkingLevel, onThinkingLevel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy, projectSelection, chatProject, projectsCopy, onOpenProject }) {
+function Composer({ draft, inputRef, generating, busy, model, models, modelReady, onModel, thinkingLevel, onThinkingLevel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy, projectSelection, chatProject, projectsCopy, onOpenProject, executionControls }) {
   return (
     <form className="composer" onSubmit={onSend}>
       <textarea
@@ -169,12 +161,14 @@ function Composer({ draft, inputRef, generating, canStop, busy, model, models, o
         {chatProject && <button type="button" className="composer-project" aria-label={`${projectsCopy.title} · ${chatProject.name}`}
           title={chatProject.name} onClick={onOpenProject}><FolderOpen size={15} /><span>{chatProject.name}</span><ChevronRight size={14} /></button>}
       </div>}
+      {executionControls}
       <div className="composer-tools">
         <div className="composer-options">
           <label className="model-chip">
             <span aria-hidden="true" />
             <select value={model} onChange={(event) => onModel(event.target.value)} aria-label={copy.model} disabled={busy}>
-              {models.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              {!models.length && <option value={model}>{copy.modelNotConfigured}</option>}
+              {models.map(([id, name, configured]) => <option key={id} value={id} disabled={!configured}>{name}{!configured && ` · ${copy.modelNotConfigured}`}</option>)}
             </select>
           </label>
           <label className="model-chip thinking-chip" title={copy.thinkingLevel}>
@@ -191,8 +185,8 @@ function Composer({ draft, inputRef, generating, canStop, busy, model, models, o
         </div>
         <div className="composer-actions">
           <span className="keyboard-hint">{copy.submitHint}</span>
-          {generating ? <button className="send-button stop-button" type="button" disabled={!canStop} aria-label={copy.stop} title={copy.stop} onClick={onStop}><Square size={15} fill="currentColor" /></button>
-            : <button className="send-button" type="submit" aria-label={copy.send} title={copy.send} disabled={busy || !draft.trim()}><ArrowUp size={19} strokeWidth={2} /></button>}
+          {generating ? <button className="send-button stop-button" type="button" aria-label={copy.stop} title={copy.stop} onClick={onStop}><Square size={15} fill="currentColor" /></button>
+            : <button className="send-button" type="submit" aria-label={copy.send} title={modelReady ? copy.send : copy.modelNotConfigured} disabled={busy || !draft.trim() || !modelReady}><ArrowUp size={19} strokeWidth={2} /></button>}
         </div>
       </div>
     </form>
@@ -215,7 +209,7 @@ function statusLabel(copy, error) {
   return Object.hasOwn(copy.errors, error) ? copy.errors[error] : copy.errors.sendFailed;
 }
 
-function FilesDialog({ copy, onClose, api, workspaceId }) {
+function FilesDialog({ copy, onClose, api }) {
   const dialog = useRef(null);
   const [files, setFiles] = useState([]);
   const [notice, setNotice] = useState(null);
@@ -264,7 +258,7 @@ function FilesDialog({ copy, onClose, api, workspaceId }) {
           </label>
           <p className="dialog-empty">{copy.fileLimit}</p>
           {files.length ? <ul className="file-list">{files.map((name) => (
-            <li key={name}><a href={`/api/workbench/files?name=${encodeURIComponent(name)}&workspace=${workspaceId}`} download>{name}</a></li>
+            <li key={name}><a href={`/api/workbench/files?name=${encodeURIComponent(name)}`} download>{name}</a></li>
           ))}</ul> : <p className="dialog-empty">{copy.noFiles}</p>}
           {notice && <p role="status" className="chat-notice">{statusLabel(copy, notice)}</p>}
         </div>
@@ -333,6 +327,18 @@ function SourceLink({ href, children }) {
 
 const markdownComponents = { a: SourceLink, img: ({ alt }) => alt };
 
+function workFileLink(href, workDir) {
+  try {
+    const url = decodeURIComponent(href);
+    const path = url.startsWith("/work/") ? url.slice(6) : url.replace(/^\.\//, "");
+    const parts = path.split("/");
+    if (!parts.every((part) => /^(?!\.{1,2}$)(?!\.git$)[\p{L}\p{N}_. -]{1,120}$/iu.test(part))) return null;
+    return { name: parts.at(-1), path: [workDir, path].filter(Boolean).join("/") };
+  } catch {
+    return null;
+  }
+}
+
 function ThinkingPanel({ run, active, copy }) {
   const live = active && !run.answer.trim();
   const [choice, setChoice] = useState(null);
@@ -388,25 +394,58 @@ function TurnUsage({ usage, locale, copy }) {
   );
 }
 
-export default function Workbench({ configuredModels = [], chatSandbox = false }) {
-  const configured = [...new Set(configuredModels)].flatMap((id) => modelLabels.filter(([name]) => id === name));
-  const models = configured.length ? configured : modelLabels;
-  const defaultModel = configured.at(0)?.[0] ?? "qwen";
+export default function Workbench({ chatSandbox = false }) {
   const [locale, setLocale] = useState(defaultLocale);
-  const [account, setAccount] = useState(undefined);
-  const [workspaces, setWorkspaces] = useState([]);
-  const [workspaceId, setWorkspaceId] = useState(null);
-  const [membersOpen, setMembersOpen] = useState(false);
-  const workspace = workspaces.find(({ id }) => id === workspaceId);
-  const canManage = workspace?.role === "owner" || workspace?.role === "admin";
-  const api = useCallback((url, options) => {
-    if (!workspaceId) return Promise.reject(new Error("notFound"));
-    return requestApi(url, { ...options, headers: { ...options?.headers, "x-workbench-workspace": workspaceId } });
-  }, [workspaceId]);
+  const [workspaceId, setWorkspaceId] = useState(undefined);
+  const copy = translations[locale];
+
+  async function loadWorkspace() {
+    try {
+      const workspace = await requestApi("/api/workspace");
+      setWorkspaceId(workspace.id);
+    } catch (error) {
+      if (error.message !== "signedOut") throw error;
+      setWorkspaceId(null);
+    }
+  }
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(localeKey);
+      if (isLocale(saved)) setLocale(saved);
+    } catch {
+      // The workspace is usable when browser storage is disabled.
+    }
+    loadWorkspace().catch(() => setWorkspaceId(null));
+  }, []);
+
+  useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+
+  function toggleLanguage() {
+    const chosen = locale === defaultLocale ? "en" : defaultLocale;
+    setLocale(chosen);
+    try { localStorage.setItem(localeKey, chosen); } catch {}
+  }
+
+  function endSession(id) {
+    setWorkspaceId((current) => current === id ? null : current);
+  }
+
+  if (workspaceId === undefined) return <main className="sign-in" aria-busy="true">{brandName}</main>;
+  if (!workspaceId) return <SignIn copy={copy} onToggle={toggleLanguage} onSignIn={loadWorkspace} />;
+  return <PersonalWorkbench key={workspaceId} workspaceId={workspaceId}
+    chatSandbox={chatSandbox} locale={locale} toggleLanguage={toggleLanguage} endSession={endSession} />;
+}
+
+function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, endSession }) {
+  const api = requestApi;
   const [chats, setChats] = useState([]);
   const [current, setCurrent] = useState(null);
-  const [activeId, setActiveId] = useState(null);
-  const [model, setModel] = useState(defaultModel);
+  const [activeId, setActiveId] = useState(() => {
+    const query = new URLSearchParams(location.search);
+    return query.has("notice") ? null : query.get("chat");
+  });
+  const [modelChoice, setModel] = useState(null);
   const [thinkingByModel, setThinkingByModel] = useState(defaultThinkingLevels);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -414,17 +453,32 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
   const [searchOpen, setSearchOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [automationOpen, setAutomationOpen] = useState(false);
+  const [automationHighlight, setAutomationHighlight] = useState(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationId, setNotificationId] = useState(() => new URLSearchParams(location.search).get("notice"));
+  const [focusRun, setFocusRun] = useState(null);
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
+  const [reviewSession, setReviewSession] = useState(null);
   const [newProject, setNewProject] = useState(null);
-  const projectDirectory = useProjectDirectory(api, account && chatSandbox ? workspaceId : null);
+  const projectDirectory = useProjectDirectory(api, chatSandbox ? workspaceId : null);
   const [capabilities, setCapabilities] = useState(null);
+  const catalog = capabilities?.modelOptions;
+  const models = (catalog?.models ?? []).map(({ id, configured }) => [id, modelLabels.find(([key]) => key === id)?.[1] ?? id, configured]);
+  const defaultModel = catalog?.models.find(({ id, configured }) => id === catalog.defaultModel && configured)?.id ??
+    catalog?.models.find(({ configured }) => configured)?.id ?? catalog?.defaultModel ?? "qwen";
+  const model = models.some(([id, , configured]) => id === modelChoice && configured) ? modelChoice : defaultModel;
+  const modelReady = models.some(([id, , configured]) => id === model && configured);
   const [skillVersionId, setSkillVersionId] = useState("");
-  const [artifactId, setArtifactId] = useState(null);
+  const [drawer, setDrawer] = useState(() => {
+    const id = new URLSearchParams(location.search).get("artifact");
+    return { open: Boolean(id), selection: id ? { id } : null };
+  });
+  const [workDir, setWorkDir] = useState(null);
+  const [inputArtifacts, setInputArtifacts] = useState([]);
+  const [automationInput, setAutomationInput] = useState(null);
   const [notice, setNotice] = useState(null);
   const [revision, setRevision] = useState(0);
-  const [hasPreview, setHasPreview] = useState(false);
-  const [importing, setImporting] = useState(false);
   const inputRef = useRef(null);
   const bottomRef = useRef(null);
   const followChat = useRef(true);
@@ -432,43 +486,6 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
   const copy = translations[locale];
   const skillCopy = capabilityCopy[locale];
   const activeRun = current?.runs.find(({ status }) => activeStatuses.includes(status));
-
-  async function loadAccount() {
-    const session = await requestApi("/api/auth/get-session");
-    if (session?.user) {
-      const available = await requestApi("/api/workspaces");
-      const params = new URL(location.href).searchParams;
-      const requested = params.get("workspace");
-      const chatId = params.get("chat");
-      let chosen = available.find(({ id }) => id === requested);
-      if (!requested && chatId) {
-        try {
-          const chat = await requestApi(`/api/workbench/chats/${encodeURIComponent(chatId)}`);
-          chosen = available.find(({ id }) => id === chat.workspaceId);
-        } catch {}
-      }
-      setWorkspaces(available);
-      setWorkspaceId(chosen?.id ?? available[0]?.id ?? null);
-      setActiveId(requested && !chosen ? null : chatId);
-      setArtifactId(params.get("artifact"));
-    }
-    setAccount(session?.user ?? null);
-  }
-
-  async function refreshWorkspaces() {
-    const available = await requestApi("/api/workspaces");
-    setWorkspaces(available);
-  }
-
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(localeKey) || JSON.parse(localStorage.getItem(previewKey))?.locale;
-      if (isLocale(saved)) setLocale(saved);
-    } catch {
-      // The workspace is usable when browser storage is disabled.
-    }
-    loadAccount().catch(() => { setAccount(null); setNotice("unavailable"); });
-  }, []);
 
   async function loadCapabilities(signal) {
     const data = await api("/api/capabilities", { signal });
@@ -478,39 +495,14 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
   }
 
   useEffect(() => {
-    if (!account || !workspace) {
-      setCapabilities(null);
-      setCapabilitiesOpen(false);
-      setSkillVersionId("");
-      return;
-    }
     const controller = new AbortController();
     loadCapabilities(controller.signal).catch(() => {
       if (!controller.signal.aborted && capabilitiesOpen) setNotice("capabilityError");
     });
     return () => controller.abort();
-  }, [account, workspaceId, automationOpen, capabilitiesOpen]);
-
-  function toggleLanguage() {
-    const chosen = locale === defaultLocale ? "en" : defaultLocale;
-    setLocale(chosen);
-    try { localStorage.setItem(localeKey, chosen); } catch {}
-  }
-
-  useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+  }, [workspaceId, automationOpen, capabilitiesOpen]);
 
   useEffect(() => {
-    if (!account) return;
-    try {
-      const preview = JSON.parse(localStorage.getItem(previewKey));
-      setHasPreview(Boolean(preview?.chats?.length && !localStorage.getItem(`${previewKey}:imported:${account.id}`)));
-    } catch {
-      setHasPreview(false);
-    }
-  }, [account]);
-
-  useEffect(() => {
-    if (!account) return;
     function keyboard(event) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -520,21 +512,20 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
     }
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
-  }, [account]);
+  }, []);
 
   useEffect(() => {
-    if (!account || !workspace) return;
     const controller = new AbortController();
     api("/api/workbench/chats", { signal: controller.signal }).then((items) => { if (!controller.signal.aborted) setChats(items); }).catch((error) => {
       if (controller.signal.aborted) return;
-      if (error.message === "signedOut") setAccount(null);
+      if (error.message === "signedOut") endSession(workspaceId);
       else setNotice(error.message);
     });
     return () => controller.abort();
-  }, [account, workspaceId, revision]);
+  }, [workspaceId, revision]);
 
   useEffect(() => {
-    if (!account || !workspace || !activeId) return;
+    if (!activeId) return;
     const controller = new AbortController();
     api(`/api/workbench/chats/${encodeURIComponent(activeId)}`, { signal: controller.signal })
       .then((chat) => {
@@ -545,7 +536,7 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
           return { ...chat, runs: chat.runs.map((run) => (known.get(run.id)?.seq > run.seq ? known.get(run.id) : run)) };
         });
         const { model: savedModel, thinkingLevel: savedLevel } = chat.runs.at(-1) ?? {};
-        setModel(models.some(([id]) => id === savedModel) ? savedModel : defaultModel);
+        setModel(savedModel ?? null);
         if (thinkingLevels[savedModel]?.includes(savedLevel)) {
           setThinkingByModel((levels) => ({ ...levels, [savedModel]: savedLevel }));
         }
@@ -553,11 +544,11 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
       .catch((error) => {
         if (controller.signal.aborted) return;
         setNotice(error.message);
-        if (error.message === "signedOut") setAccount(null);
+        if (error.message === "signedOut") endSession(workspaceId);
         else if (error.message === "notFound") { storeSelectedChat(null); setActiveId(null); }
       });
     return () => controller.abort();
-  }, [account, workspaceId, activeId]);
+  }, [workspaceId, activeId]);
 
   useEffect(() => {
     if (!activeRun) return;
@@ -567,7 +558,7 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
     let reconnect;
     let closed = false;
     const connect = () => {
-      connection = new EventSource(`/api/workbench/runs/${id}/events?after=${cursor}&workspace=${workspaceId}`);
+      connection = new EventSource(`/api/workbench/runs/${id}/events?after=${cursor}`);
       connection.onmessage = (message) => {
         const seq = Number(message.lastEventId);
         if (seq <= cursor) return;
@@ -582,6 +573,8 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
             return { ...run, seq, answer: (event.resetOutput?.answer ?? run.answer) + (event.delta ?? ""),
               thinking: (event.resetOutput?.thinking ?? run.thinking ?? "") + (event.thinkingDelta ?? ""),
               status: event.status || run.status,
+              approvalState: event.status && !activeStatuses.includes(event.status) ? null :
+                event.approval ? "waitingApproval" : event.approvalDecision === "approve" ? "resuming" : run.approvalState,
               approvalDecision: event.approval !== undefined ? null : event.approvalDecision ?? run.approvalDecision,
               approval: event.approval === undefined ? run.approval : event.approval,
               approvalRecords: reviewed ? [...approvalRecords, { id: reviewed.id, tool: reviewed.tool,
@@ -610,29 +603,58 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
     if (followChat.current) bottomRef.current?.scrollIntoView({ block: "end" });
   }, [current]);
 
-  function selectWorkspace(id) {
-    if (id === workspaceId || !workspaces.some((item) => item.id === id)) return;
-    selectChat(null);
-    setChats([]);
-    setDraft("");
-    setCapabilities(null);
-    setFilesOpen(false);
-    setMembersOpen(false);
-    closeArtifact();
-    setWorkspaceId(id);
+  useEffect(() => {
+    if (!notificationId) return;
+    const controller = new AbortController();
+    api(`/api/notifications/${encodeURIComponent(notificationId)}`, { signal: controller.signal }).then((target) => {
+      if (controller.signal.aborted) return;
+      if (target.chatId) {
+        selectChat(target.chatId, true);
+        followChat.current = false;
+        setFocusRun({ id: target.executionId ?? target.runId, approvalId: target.approvalId });
+      } else if (target.kind === "automation") {
+        showAutomation(true);
+        setAutomationHighlight(target.runId);
+      }
+    }, (error) => {
+      if (controller.signal.aborted) return;
+      if (error.message === "signedOut") endSession(workspaceId);
+      else setNotice("invalidLink");
+    });
+    return () => controller.abort();
+  }, [api, notificationId, workspaceId]);
+
+  useEffect(() => {
+    if (!focusRun || !current?.runs.some(({ id }) => id === focusRun.id)) return;
+    const element = document.getElementById(`approval-${focusRun.approvalId}`) ?? document.getElementById(`run-${focusRun.id}`);
+    element?.scrollIntoView({ block: "start" });
+    element?.focus({ preventScroll: true });
+  }, [current?.id, focusRun]);
+
+  function clearNotificationLink() {
+    setNotificationId(null);
+    setFocusRun(null);
+    setAutomationHighlight(null);
     const url = new URL(location.href);
-    url.searchParams.set("workspace", id);
-    history.replaceState(null, "", url);
+    if (url.searchParams.has("notice")) {
+      url.searchParams.delete("notice");
+      history.replaceState(null, "", url);
+    }
   }
 
-  function selectChat(id) {
+  function selectChat(id, keepNotice = false) {
+    if (!keepNotice) clearNotificationLink();
     selection.current += 1;
     followChat.current = true;
     setAutomationOpen(false);
+    setNotificationsOpen(false);
     setCapabilitiesOpen(false);
     setProjectsOpen(false);
     setNewProject(null);
     setSkillVersionId("");
+    setWorkDir(null);
+    setInputArtifacts([]);
+    setDrawer({ open: false, selection: null });
     if (id !== activeId) setCurrent(null);
     setActiveId(id);
     storeSelectedChat(id);
@@ -643,6 +665,7 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
 
   function startNew(project = null) {
     selectChat(null);
+    setModel(null);
     setNewProject(project);
     setDraft("");
     requestAnimationFrame(() => inputRef.current?.focus());
@@ -651,7 +674,7 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
   async function send(event) {
     event.preventDefault();
     const prompt = draft.trim();
-    if (!account || !workspace || !prompt || sending || activeRun || (activeId && !current)) return;
+    if (!prompt || sending || activeRun || !modelReady || (activeId && !current)) return;
     setSending(true);
     setNotice(null);
     const selectionAtSend = selection.current;
@@ -661,6 +684,7 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
       await api("/api/chat", { data: {
         id, runId, model, prompt, locale, skillVersionId: skillVersionId || null, thinkingLevel: thinkingByModel[model],
         projectId: !activeId ? newProject?.id : undefined,
+        workDir: chosenWorkDir, artifactIds: inputArtifacts.map(({ id }) => id),
       } });
       if (selection.current === selectionAtSend) {
         if (!activeId) {
@@ -670,6 +694,7 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
         }
         followChat.current = true;
         setDraft("");
+        setInputArtifacts([]);
         if (activeId) {
           const chat = await api(`/api/workbench/chats/${id}`);
           if (selection.current === selectionAtSend) setCurrent(chat);
@@ -678,38 +703,57 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
       setRevision((value) => value + 1);
     } catch (error) {
       if (selection.current === selectionAtSend) setNotice(error.message);
-      if (error.message === "signedOut") setAccount(null);
+      if (error.message === "signedOut") endSession(workspaceId);
     } finally {
       setSending(false);
     }
   }
 
-  function showAutomation() {
+  function showAutomation(keepNotice = false) {
+    if (!keepNotice) clearNotificationLink();
     setProjectsOpen(false);
     setAutomationOpen(true);
+    setNotificationsOpen(false);
     setCapabilitiesOpen(false);
     setNavOpen(false);
+    setAutomationInput(null);
     setNotice(null);
   }
 
   function showCapabilities() {
+    clearNotificationLink();
     setProjectsOpen(false);
     setAutomationOpen(false);
+    setNotificationsOpen(false);
     setCapabilitiesOpen(true);
     setNavOpen(false);
     setNotice(null);
   }
 
-  function showProjects() {
+  function showProjects(session = null) {
+    clearNotificationLink();
     setAutomationOpen(false);
+    setNotificationsOpen(false);
     setCapabilitiesOpen(false);
     setProjectsOpen(true);
+    setReviewSession(typeof session === "string" ? session : null);
+    setNavOpen(false);
+    setNotice(null);
+  }
+
+  function showNotifications() {
+    clearNotificationLink();
+    closeArtifact();
+    setNotificationsOpen(true);
+    setProjectsOpen(false);
+    setAutomationOpen(false);
+    setCapabilitiesOpen(false);
     setNavOpen(false);
     setNotice(null);
   }
 
   function closeArtifact() {
-    setArtifactId(null);
+    setDrawer({ open: false, selection: null });
     const url = new URL(location.href);
     if (url.searchParams.has("artifact")) {
       url.searchParams.delete("artifact");
@@ -717,87 +761,83 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
     }
   }
 
-  async function importPreview() {
-    setImporting(true);
-    setNotice(null);
-    try {
-      const preview = JSON.parse(localStorage.getItem(previewKey));
-      for (const chat of preview.chats) {
-        if (chat?.messages?.some(({ role, text }) => role === "user" && text)) {
-          await api("/api/workbench/chats/import", { data: chat });
-        }
-      }
-      localStorage.setItem(`${previewKey}:imported:${account.id}`, "1");
-      setHasPreview(false);
-    } catch {
-      setNotice("importFailed");
-    } finally {
-      setRevision((value) => value + 1);
-      setImporting(false);
-    }
+  function showArtifact(id) {
+    setDrawer({ open: true, selection: { id } });
   }
 
   async function stop() {
-    if (!activeRun?.canCancel) return;
+    if (!activeRun) return;
     await api(`/api/workbench/runs/${activeRun.id}/cancel`, { data: {} }).catch((error) => setNotice(error.message));
   }
 
   async function signOut() {
     try {
       await requestApi("/api/auth/sign-out", { data: {} });
-      selectChat(null);
-      setAccount(null);
-      setWorkspaceId(null);
-      setWorkspaces([]);
-      setMembersOpen(false);
+      storeSelectedChat(null);
       closeArtifact();
-      setChats([]);
-      setDraft("");
+      endSession(workspaceId);
     } catch (error) {
       setNotice(error.message);
     }
   }
 
-  if (account === undefined) return <main className="sign-in" aria-busy="true">{brandName}</main>;
-  if (!account) return <SignIn copy={copy} onToggle={toggleLanguage} onSignIn={loadAccount} />;
-
   const projectsCopy = projectCopy[locale];
+  const alertsCopy = notificationCopy[locale];
+  const runCopy = executionCopy[locale];
   const chatProject = chatSandbox && current?.projectId && projectDirectory.items.find(({ id }) => id === current.projectId);
+  const project = chatProject || (!activeId && newProject) || null;
+  const chosenWorkDir = activeRun?.workDir ?? workDir ?? current?.runs.at(-1)?.workDir ?? "";
+  const chatScreen = !projectsOpen && !automationOpen && !capabilitiesOpen && !notificationsOpen;
+  const busy = sending || Boolean(activeRun) || Boolean(activeId && !current);
   const projectSelection = chatSandbox && !activeId && {
     ...projectDirectory, selected: newProject,
-    choose: (id) => setNewProject(projectDirectory.items.find((item) => item.id === id) ?? null),
+    choose: (id) => {
+      setNewProject(projectDirectory.items.find((item) => item.id === id) ?? null);
+      setWorkDir(null);
+      setInputArtifacts([]);
+      if (drawer.open) setDrawer({ open: true, selection: null });
+    },
   };
-  const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)} canStop={activeRun?.canCancel}
+  const executionControls = chatSandbox && <div className="composer-context">
+    {project && <button type="button" className="composer-project" disabled={busy}
+      onClick={() => setDrawer({ open: true, choosing: true, selection: null })}>
+      <FolderOpen size={15} /><span>{runCopy.directory} · {chosenWorkDir || runCopy.root}</span></button>}
+    <InputVersions api={api} locale={locale} project={project?.id} value={inputArtifacts} onChange={setInputArtifacts} disabled={busy} />
+  </div>;
+  const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)}
     projectSelection={projectSelection} chatProject={chatProject} projectsCopy={projectsCopy} onOpenProject={showProjects}
-    busy={!workspace || sending || Boolean(activeRun) || Boolean(activeId && !current)} model={model} models={models} onModel={setModel}
+    busy={busy} model={model} models={models} modelReady={modelReady} onModel={setModel} executionControls={executionControls}
     thinkingLevel={thinkingByModel[model]} onThinkingLevel={(level) => setThinkingByModel((levels) => ({ ...levels, [model]: level }))}
     onDraft={setDraft} onSend={send} onStop={stop} copy={copy} skills={capabilities?.skills ?? []}
     skillVersionId={skillVersionId} onSkill={setSkillVersionId} skillCopy={skillCopy} />;
 
   return (
-    <div className="workbench">
-      <Sidebar chats={chats} activeId={automationOpen || capabilitiesOpen || projectsOpen ? null : activeId} automation={automationOpen} capabilities={capabilitiesOpen} open={navOpen} onClose={() => setNavOpen(false)}
+    <div className={`workbench${drawer.open ? " with-files-drawer" : ""}`}>
+      <Sidebar chats={chats} activeId={chatScreen ? activeId : null} automation={automationOpen} capabilities={capabilitiesOpen} open={navOpen} onClose={() => setNavOpen(false)}
         onNew={() => startNew()} onSearch={() => setSearchOpen(true)} onSelect={selectChat} onAutomation={() => showAutomation()} onCapabilities={showCapabilities} locale={locale} copy={copy}
-        importPreview={hasPreview && workspace?.personal && workspace.role === "owner" ? importPreview : null} importing={importing}
-        workspace={workspace} workspaces={workspaces} onWorkspace={selectWorkspace}
-        projects={projectsOpen} onProjects={chatSandbox ? showProjects : null}
-        onMembers={canManage ? () => { setMembersOpen(true); setNavOpen(false); } : null} />
+        projects={projectsOpen} onProjects={chatSandbox ? showProjects : null} notifications={notificationsOpen} onNotifications={showNotifications} />
       <main className="main-panel">
         <header className="topbar">
           <button type="button" className="icon-button open-nav" aria-label={copy.openNavigation} aria-expanded={navOpen} onClick={() => setNavOpen(true)}><Menu size={21} /></button>
-          <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{projectsOpen ? projectCopy[locale].title : automationOpen ? automationCopy[locale].title : capabilitiesOpen ? skillCopy.title : current?.title ?? newProject?.name ?? copy.newTaskTitle}</strong></div>
-          <button type="button" className="icon-button" aria-label={copy.files} title={copy.files} disabled={!workspace} onClick={() => setFilesOpen(true)}><FolderOpen size={18} /></button>
+          <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{notificationsOpen ? alertsCopy.title : projectsOpen ? projectCopy[locale].title : automationOpen ? automationCopy[locale].title : capabilitiesOpen ? skillCopy.title : current?.title ?? newProject?.name ?? copy.newTaskTitle}</strong></div>
+          {chatScreen && project && <span className="topbar-working-dir" title={`${project.name} · ${chosenWorkDir || runCopy.root}`}>
+            {project.name} · {chosenWorkDir || runCopy.root}</span>}
+          <button type="button" className="icon-button" aria-label={runCopy.panel} title={runCopy.panel} aria-expanded={drawer.open}
+            onClick={() => drawer.open ? closeArtifact() : setDrawer({ open: true, selection: null })}><PanelRightOpen size={18} /></button>
+          <button type="button" className="icon-button" aria-label={copy.files} title={copy.files} onClick={() => setFilesOpen(true)}><FolderOpen size={18} /></button>
           <LanguageToggle copy={copy} onToggle={toggleLanguage} />
           <button type="button" className="icon-button" aria-label={copy.signOut} title={copy.signOut} onClick={signOut}><LogOut size={18} /></button>
         </header>
-        {notice && <p role="status" className="storage-notice">{notice === "capabilityError" ? skillCopy.capabilityError : skillCopy.errors[notice] || statusLabel(copy, notice)}</p>}
-        {!workspace ? <p role="status" className="storage-notice">{memberCopy[locale].noWorkspace}</p>
-          : projectsOpen ? <Projects key={workspaceId} api={api} locale={locale} directory={projectDirectory}
+        {notice && <p role="status" className="storage-notice">{notice === "invalidLink" ? alertsCopy.invalidLink : notice === "capabilityError" ? skillCopy.capabilityError : runCopy[notice] || skillCopy.errors[notice] || statusLabel(copy, notice)}</p>}
+        {notificationsOpen ? <Notifications api={api} locale={locale} /> : projectsOpen ? <Projects key={workspaceId} api={api} locale={locale} directory={projectDirectory}
             currentChat={current} projectId={current?.projectId ?? newProject?.id}
-            onChat={selectChat} onArtifact={setArtifactId} onNew={startNew} />
-          : capabilitiesOpen ? <Capabilities canManage={canManage} api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
-          <AutomationPanel canManage={canManage} api={api} locale={locale} models={models}
-            onPreviewArtifact={setArtifactId} capabilities={capabilities} />
+            onChat={selectChat} onArtifact={showArtifact} onNew={startNew} reviewSession={reviewSession} />
+          : capabilitiesOpen ? <Capabilities api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
+          <AutomationPanel api={api} locale={locale} models={models}
+            key={automationHighlight ?? "history"} highlight={automationHighlight} onShowAll={clearNotificationLink}
+            onPreviewArtifact={showArtifact} onOpenRun={selectChat} capabilities={capabilities}
+            projects={chatSandbox ? projectDirectory.items : null} draftInput={automationInput}
+            clearDraftInput={() => setAutomationInput(null)} />
         ) : current ? (
           <div className="chat-view">
             <div className="messages" aria-label={copy.chatContent} onScroll={(event) => {
@@ -806,34 +846,51 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
             }}>
               <div className="message-column">
                 {current.runs.map((run) => (
-                  <div className="chat-turn" key={run.id}>
+                  <div className={`chat-turn${run.id === focusRun?.id ? " notification-highlight" : ""}`}
+                    id={`run-${run.id}`} tabIndex={run.id === focusRun?.id ? -1 : undefined} key={run.id}>
                     <div className="user-turn"><p>{run.prompt}</p></div>
+                    {(run.workDir || run.inputs?.length > 0) && <div className="turn-inputs">
+                      {run.workDir && <small>{runCopy.directory} · {run.workDir}</small>}
+                      {run.inputs?.map(({ id, name, sha256 }) => <button key={id} type="button" className="artifact-action"
+                        onClick={() => showArtifact(id)}>{name} · {sha256?.slice(0, 8)}</button>)}
+                    </div>}
                     {(run.answer || run.thinking || run.usage || run.artifacts?.length > 0 || activeStatuses.includes(run.status)) && (
                       <div className="assistant-turn">
                         <span className="assistant-mark"><Sparkles size={16} strokeWidth={1.8} /></span>
                         <div className="assistant-content">
                           {run.thinking && <ThinkingPanel run={run} active={activeStatuses.includes(run.status)} copy={copy} />}
-                          {run.answer && <div className="assistant-answer"><ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{run.answer}</ReactMarkdown></div>}
+                          {run.answer && <div className="assistant-answer"><ReactMarkdown remarkPlugins={[remarkGfm]}
+                            components={project ? { ...markdownComponents, a: ({ href, children }) => {
+                              const file = workFileLink(href, run.workDir);
+                              return file ? <button type="button" className="inline-file-link" onClick={() =>
+                                setDrawer({ open: true, selection: { file }, runPath: run.workDir })}>{children}</button>
+                                : <SourceLink href={href}>{children}</SourceLink>;
+                            } } : markdownComponents}>{run.answer}</ReactMarkdown></div>}
                           {!run.approval && !run.answer && !run.thinking && activeStatuses.includes(run.status) && <span className="generating-label" role="status">{copy.generating}</span>}
-                          {run.artifacts?.length > 0 && <ArtifactCards artifacts={run.artifacts} locale={locale} onPreview={setArtifactId} />}
+                          {run.artifacts?.length > 0 && <ArtifactCards artifacts={run.artifacts} locale={locale} onPreview={showArtifact} />}
                           {run.usage && <TurnUsage usage={run.usage} locale={locale} copy={copy} />}
                         </div>
                       </div>
                     )}
                     <ToolApprovalHistory records={run.approvalRecords ?? []} locale={locale} />
-                    {run.approval && activeStatuses.includes(run.status) && <ToolApproval key={run.approval.id}
-                      approval={run.approval} decision={run.approvalDecision} canDecide={run.canDecide} locale={locale}
-                      workspaceName={workspace.personal ? memberCopy[locale].personal : workspace.name}
-                      decide={(id, decision) => api(`/api/workbench/runs/${run.id}/approval`, { data: { id, decision } })} />}
+                    {!run.approval && run.approvalState === "resuming" &&
+                      <p className="chat-notice" role="status">{runCopy.resuming}</p>}
+                    {run.approval && activeStatuses.includes(run.status) && <div id={`approval-${run.approval.id}`} tabIndex={-1}>
+                      <ToolApproval key={run.approval.id}
+                      approval={run.approval} decision={run.approvalDecision} locale={locale}
+                      workspaceName={copy.localWorkspace}
+                      decide={(id, decision) => api(`/api/workbench/runs/${run.id}/approval`, { data: { id, decision } })} /></div>}
                     {activeStatuses.includes(run.status) && ["queued", "limited"].includes(run.sandboxState) &&
                       <p className="chat-notice" role="status">{statusLabel(copy, run.sandboxState === "queued" ? "chatSandboxQueued" : "chatSandboxQuotaExceeded")}</p>}
-                    {run.error && <p className="chat-notice" role="status">{skillCopy.errors[run.error] || statusLabel(copy, run.error)}</p>}
+                    {run.error && <p className="chat-notice" role="status">{runCopy[run.error] || skillCopy.errors[run.error] || statusLabel(copy, run.error)}</p>}
                   </div>
                 ))}
                 <div ref={bottomRef} />
               </div>
             </div>
-            <div className="chat-compose">{composer}</div>
+            <div className="chat-compose">{current.automationRunId
+              ? activeRun && <button type="button" className="automation-button" onClick={stop}>{copy.stop}</button>
+              : composer}</div>
           </div>
         ) : activeId ? <p className="storage-notice" role="status">{copy.loadingChat}</p> : (
           <div className="start-view">
@@ -860,12 +917,23 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
           </div>
         )}
       </main>
-      {searchOpen && workspace && <SearchDialog api={api} onClose={() => setSearchOpen(false)} onSelect={selectChat} locale={locale} copy={copy} />}
-      {filesOpen && workspace && <FilesDialog workspaceId={workspaceId} api={api} copy={copy} onClose={() => setFilesOpen(false)} />}
-      {membersOpen && canManage && <MembersDialog api={api} role={workspace.role} locale={locale}
-        onChange={refreshWorkspaces} onClose={() => setMembersOpen(false)} />}
-      {artifactId && <ArtifactDialog key={artifactId} id={artifactId} locale={locale} api={requestApi}
-        onClose={closeArtifact} markdownComponents={markdownComponents} />}
+      {searchOpen && <SearchDialog api={api} onClose={() => setSearchOpen(false)} onSelect={selectChat} locale={locale} copy={copy} />}
+      {filesOpen && <FilesDialog api={api} copy={copy} onClose={() => setFilesOpen(false)} />}
+      {drawer.open && <ProjectFilesDrawer key={`${activeId ?? "new"}/${project?.id ?? ""}`}
+        api={api} locale={locale} project={project} chat={current} runPath={drawer.runPath ?? chosenWorkDir}
+        choosing={chatScreen && drawer.choosing} busy={busy}
+        generation={`${activeRun?.id ?? ""}/${activeRun?.approval?.id ?? ""}/${activeRun?.approvalDecision ?? ""}/${revision}`}
+        selection={drawer.selection} setSelection={(value) => setDrawer((state) => ({ ...state, selection: value, choosing: false }))}
+        onClose={closeArtifact} onReview={() => { closeArtifact(); showProjects(current?.id); }}
+        onChoose={chatScreen && !current?.automationRunId ? (path) => { setWorkDir(path); setDrawer({ open: true, selection: null }); } : null}
+        onUse={automationOpen && chatSandbox ? (file) => {
+          setAutomationInput(file);
+          closeArtifact();
+        } : chatScreen && !current?.automationRunId && chatSandbox && !busy && inputArtifacts.length < 8 ? (file) => {
+          if (file.projectId && file.projectId !== project?.id) return setNotice("notFound");
+          setInputArtifacts((items) => items.some(({ id }) => id === file.id) ? items : [...items, file]);
+          inputRef.current?.focus();
+        } : null} markdownComponents={markdownComponents} />}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { constants, createReadStream } from "node:fs";
+import { lstat, mkdir, open, readdir, readlink, rename, unlink, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -126,8 +126,14 @@ async function workFingerprint() {
       if (++count > 25000) throw new Error("Too many files to review the command");
       const path = join(dir, entry);
       const info = await lstat(path, { bigint: true });
-      hash.update(JSON.stringify([path, String(info.ino), String(info.ctimeNs), String(info.size)]));
+      hash.update(JSON.stringify([path, String(info.mode), info.isDirectory() ? null : String(info.size)]));
       if (info.isDirectory()) await visit(path);
+      else if (info.isSymbolicLink()) hash.update(JSON.stringify(await readlink(path)));
+      else if (info.isFile()) {
+        for await (const bytes of createReadStream(path, { flags: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK })) {
+          hash.update(bytes);
+        }
+      }
     }
   }
   for (const path of [directory, "/tmp", "/output"]) await visit(path);
@@ -174,6 +180,10 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     // Ending the namespace also terminates children that left their original process group.
     if (result.timedOut) process.exit(0);
   } catch (error) {
+    if (["ENOSPC", "EDQUOT", "EAGAIN"].includes(error.code)) {
+      await reply({ status: error.code === "EAGAIN" ? "resourcePidsFull" : "resourceSandboxStorageFull" });
+      continue;
+    }
     await reply({ status: "toolError", message: error.code === "ENOENT" ? "File does not exist" :
       error.code ? "Sandbox file operation failed" : error.message });
   }

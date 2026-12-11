@@ -1,5 +1,3 @@
-ALTER TABLE p1_runs ADD COLUMN workspace_writes boolean NOT NULL DEFAULT false;
-
 CREATE TABLE p5_model_credentials (
   workspace_id uuid NOT NULL REFERENCES p1_workspaces(id) ON DELETE CASCADE,
   model text NOT NULL CHECK (model IN ('qwen', 'deepseek', 'glm')),
@@ -11,7 +9,7 @@ CREATE POLICY p5_model_credential_worker ON p5_model_credentials FOR SELECT TO w
   USING (workspace_id = (SELECT workbench_scope.workspace()));
 GRANT SELECT ON p5_model_credentials TO workbench_worker;
 
--- A tenant has one workspace. The broker serializes admission across Workers.
+-- The broker serializes admission across Workers.
 CREATE TABLE p5_chat_sandbox_slots (
   run_id uuid PRIMARY KEY,
   workspace_id uuid NOT NULL,
@@ -37,7 +35,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(1658234948);
   IF NOT EXISTS (
     SELECT FROM public.p1_runs r WHERE r.id = target AND r.workspace_id = workspace
-      AND r.status = 'running' AND NOT r.cancel_requested AND workbench_scope.run_allowed(r.actor_id)
+      AND r.status = 'running' AND NOT r.cancel_requested
   ) THEN
     RETURN 'stopped';
   END IF;
@@ -57,7 +55,6 @@ BEGIN
   JOIN public.p1_runs r ON r.id = s.run_id
   LEFT JOIN public.p5_chat_sandbox_turns t ON t.workspace_id = s.workspace_id
   WHERE NOT s.active AND r.status = 'running' AND NOT r.cancel_requested
-    AND (r.actor_id IS NULL OR workbench_scope.role_for(s.workspace_id, r.actor_id) IS NOT NULL)
     AND NOT EXISTS (SELECT FROM public.p5_chat_sandbox_slots a WHERE a.workspace_id = s.workspace_id AND a.active)
   ORDER BY t.granted_at NULLS FIRST, s.queued_at, s.run_id LIMIT 1;
   IF winner IS DISTINCT FROM target THEN RETURN 'queued'; END IF;

@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, open, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { transaction } from "../database/client.js";
+import { runtimeConfig } from "../config/runtime.js";
 import { appendRunEvent } from "../workbench/chat/chats.js";
+import { RequestError } from "../workbench/request.js";
 import { workspaceFileSnapshot } from "../workbench/workspaces/files.js";
 
 async function workspaceTarget(workspace, name) {
@@ -10,15 +13,15 @@ async function workspaceTarget(workspace, name) {
   catch (error) { if (error.code === "ENOENT") return null; throw error; }
 }
 
-export async function reviewAction(run, tool, args, review) {
+export async function reviewAction(run, tool, args, review, forced = false) {
   if (tool === "bash") return { baseline: await review.fingerprint() };
   if (tool === "write_workspace_file" || tool === "save_workspace_file") {
     const before = await workspaceTarget(run.workspace_id, args.name);
     const content = tool === "save_workspace_file" ? await review.export(args.path) : args.content;
     return { before: before?.content ?? null, baseline: before?.version ?? null, content };
   }
-  if ((tool === "write" || tool === "edit") && run.project_id &&
-      (!args.name.startsWith("/") || args.name.startsWith("/work/"))) {
+  if ((tool === "write" || tool === "edit") && (forced || (run.project_id &&
+      (!args.name.startsWith("/") || args.name.startsWith("/work/"))))) {
     const before = await review.inspect(args.name);
     return { before, baseline: before };
   }
@@ -26,6 +29,34 @@ export async function reviewAction(run, tool, args, review) {
 }
 
 export function publicApproval({ saved, ...display }) { return display; }
+
+const controlledTools = new Set(["bash", "write", "edit", "save_workspace_file", "write_workspace_file"]);
+
+async function toolRule(client, tool) {
+  return (await runtimeConfig(client)).tools[tool] ?? 0;
+}
+
+export async function toolDisabled(client, tool) {
+  return controlledTools.has(tool) && await toolRule(client, tool) === 2;
+}
+
+export async function withToolPolicy(client, run, tool, operation) {
+  if (!controlledTools.has(tool)) return operation(0);
+  const key = [run.workspace_id];
+  await client.query("SELECT pg_advisory_lock_shared(421805,0)");
+  try {
+    await client.query("SELECT pg_advisory_lock_shared(hashtextextended($1,421805))", key);
+    try {
+      const rule = Math.max(await toolRule(client, tool), run.config_snapshot?.tools[tool] ?? 0);
+      if (rule === 2) throw new RequestError("toolDisabled", 403);
+      return await operation(rule);
+    } finally {
+      await client.query("SELECT pg_advisory_unlock_shared(hashtextextended($1,421805))", key);
+    }
+  } finally {
+    await client.query("SELECT pg_advisory_unlock_shared(421805,0)");
+  }
+}
 
 async function saveTranscript(manager, runDir, file) {
   const checkpoint = join(runDir, file);
@@ -42,7 +73,7 @@ export function approvalOutcome(approval, outcome) {
 
 export async function storeApproval({ client, run, runDir, manager, tool, args, callId, target, saved, replaces }) {
   const id = randomUUID();
-  const approval = { id, tool, args, callId, projectId: run.project_id, workspaceId: run.workspace_id,
+  const approval = { id, tool, args, callId, projectId: run.project_id, workspaceId: run.workspace_id, workDir: run.work_dir,
     expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     ...(replaces && { replaces: replaces.id }),
     ...(Object.hasOwn(target, "before") && { before: target.before }),
@@ -53,7 +84,7 @@ export async function storeApproval({ client, run, runDir, manager, tool, args, 
   await transaction(client, async (connection) => {
     const { rowCount } = await connection.query(`
       UPDATE p1_runs SET approval=$2, approval_decision=NULL, approval_executing=false, approval_resume=NULL
-      WHERE id=$1 AND status='running' AND NOT cancel_requested AND workbench_scope.run_allowed(actor_id)`,
+      WHERE id=$1 AND status='running' AND NOT cancel_requested`,
     [run.id, approval]);
     if (!rowCount) throw new Error("Approval unavailable");
     if (replaces) await appendRunEvent(connection, run.id, approvalOutcome(replaces, "changed"));
@@ -68,7 +99,7 @@ export async function consumeApproval(client, run) {
   const { rowCount } = await client.query(`
     UPDATE p1_runs SET approval_executing=true
     WHERE id=$1 AND approval->>'id'=$2 AND approval_decision='approve' AND NOT approval_executing
-      AND NOT cancel_requested AND workbench_scope.run_allowed(actor_id)
+      AND NOT cancel_requested AND NOT approval_revoked
       AND (approval->>'expiresAt')::timestamptz > clock_timestamp()`, [run.id, run.approval.id]);
   return rowCount === 1;
 }
@@ -93,8 +124,9 @@ export function pendingToolBatch(session, approval) {
   const index = messages.findLastIndex((message) => message.role === "assistant");
   const calls = messages[index]?.content.filter((entry) => entry.type === "toolCall") ?? [];
   const completed = new Set(messages.slice(index + 1).filter((m) => m.role === "toolResult").map((m) => m.toolCallId));
-  if (!calls.some((c) => c.id === approval.callId && c.name === approval.tool) || completed.has(approval.callId)) {
-    throw new Error("Approval checkpoint does not match pending call");
+  if (!calls.some((c) => c.id === approval.callId && c.name === approval.tool &&
+    isDeepStrictEqual(c.arguments, approval.args)) || completed.has(approval.callId)) {
+    throw new RequestError("approvalChanged", 409);
   }
   return calls.filter((call) => !completed.has(call.id));
 }

@@ -1,8 +1,8 @@
 import { RequestError, uuid } from "../../../../src/workbench/request.js";
-import { json, requestJson, requireManager, workbenchHandler } from "../../../../src/workbench/http.js";
+import { json, requestJson, workbenchHandler } from "../../../../src/workbench/http.js";
 import { downloadReport } from "../../../../src/automations/reports.js";
 import {
-  automationHistory, cancelAutomationRun, createTask, runBriefingFromChat, runTaskNow, setTaskPaused,
+  automationHistory, cancelAutomationRun, configureTaskExecution, createTask, runBriefingFromChat, runTaskNow, setTaskPaused,
 } from "../../../../src/automations/tasks.js";
 
 export const runtime = "nodejs";
@@ -10,6 +10,9 @@ export const runtime = "nodejs";
 export const GET = workbenchHandler(async (_request, workspaceId, { parts = [] }) => {
   if (!parts.length) return json(await automationHistory(workspaceId));
   const [resource, id, action] = parts;
+  if (parts.length === 2 && resource === "runs" && uuid.test(id)) {
+    return json(await automationHistory(workspaceId, id));
+  }
   if (parts.length === 3 && resource === "runs" && uuid.test(id) && action === "report") {
     const report = await downloadReport(workspaceId, id.toLowerCase());
     return new Response(report, {
@@ -22,11 +25,9 @@ export const GET = workbenchHandler(async (_request, workspaceId, { parts = [] }
     });
   }
   throw new RequestError("notFound", 404);
-}, { resource: ({ parts = [] }) => parts.length === 3 && parts[0] === "runs" && parts[2] === "report"
-  ? ["report", parts[1]] : undefined });
+});
 
 export const POST = workbenchHandler(async (request, workspaceId, { parts = [] }) => {
-  requireManager();
   const [resource, id, action] = parts;
   if (parts.length === 1 && resource === "tasks") {
     return json(await createTask(workspaceId, await requestJson(request, 12000)), 201);
@@ -39,6 +40,9 @@ export const POST = workbenchHandler(async (request, workspaceId, { parts = [] }
     if (resource === "tasks" && action === "run") {
       const input = await requestJson(request, 2048);
       return json(await runTaskNow(workspaceId, target, input?.id), 202);
+    }
+    if (resource === "tasks" && action === "execution") {
+      return json(await configureTaskExecution(workspaceId, target, await requestJson(request, 4096)));
     }
     if (resource === "tasks" && ["pause", "resume"].includes(action)) {
       return json(await setTaskPaused(workspaceId, target, action === "pause"));

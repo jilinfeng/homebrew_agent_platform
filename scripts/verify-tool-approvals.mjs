@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import pg from "pg";
 
-export async function testToolApprovals({ http, json, chat, chatRun, eventually, member, ownerA, ownerB, memberA, dual, restart }) {
+export async function testToolApprovals({ http, json, chat, chatRun, eventually, ownerA, ownerB, workspaceId, authenticateOperator, restart, onEvaluationRun }) {
   const name = "approval-review.txt";
   const file = "/api/workbench/files";
   const save = (content) => json(file, { ...ownerA, data: { name, content } });
@@ -9,13 +9,13 @@ export async function testToolApprovals({ http, json, chat, chatRun, eventually,
   const read = async (filename = name) => (await http(filePath(filename), ownerA)).text();
   const tool = process.env.P5_CHAT_SANDBOX === "1" ? "save_workspace_file" : "write_workspace_file";
   const content = "reviewed";
-  function requestSave({ actor = ownerA, filename = name, existing = true, reply } = {}) {
+  function requestSave({ filename = name, existing = true, reply } = {}) {
     const steps = tool === "save_workspace_file" ? [
       ...(existing ? [{ name: "import_workspace_file", args: { name: filename } }] : []),
       { name: "write", args: { name: filename, content } },
       { name: tool, args: { path: filename, name: filename } },
     ] : [{ name: tool, args: { name: filename, content } }];
-    return chat(actor.account, actor.workspace, "P5 sandbox fixture " + JSON.stringify({ tenant: "a", steps, ...reply }));
+    return chat(ownerA.account, "P5 sandbox fixture " + JSON.stringify({ account: "a", steps, ...reply }));
   }
   const pending = (run, oldId) => eventually(() => chatRun(run, ownerA), (row) => row.approval && row.approval.id !== oldId);
   const decide = (run, id, decision, options = ownerA, expect = 200) =>
@@ -36,6 +36,7 @@ export async function testToolApprovals({ http, json, chat, chatRun, eventually,
   const recoveryFile = "approval-recovery.txt";
   const replyPrefix = "Continuing after approved save. ";
   const recovery = await requestSave({ filename: recoveryFile, existing: false, reply: { replyPrefix, finishDelay: 5000 } });
+  onEvaluationRun?.(recovery.runId);
   const recoveryApproval = (await pending(recovery)).approval;
   await decide(recovery, recoveryApproval.id, "approve");
   await eventually(() => chatRun(recovery, ownerA), (r) => r.status === "running" && r.answer === replyPrefix);
@@ -71,12 +72,11 @@ export async function testToolApprovals({ http, json, chat, chatRun, eventually,
   assert.equal(approval.before, "before");
   assert.equal(approval.saved, undefined);
   assert.equal(await read(), "before");
-  const another = await chat(ownerB.account, ownerB.workspace, "Worker available while approval is pending");
+  const another = await chat(ownerB.account, "Worker available while approval is pending");
   await eventually(() => chatRun(another, ownerB), (row) => row.status === "completed");
   await restart();
   assert.equal((await pending(run)).approval.id, approval.id);
   await decide(run, approval.id, "approve", ownerB, 409);
-  await decide(run, approval.id, "approve", dual, 409);
   // A long pause must not silently overwrite someone else's edit.
   await save("changed during review");
   await decide(run, approval.id, "approve");
@@ -120,13 +120,22 @@ export async function testToolApprovals({ http, json, chat, chatRun, eventually,
     const cancelledResult = await finish(cancelled);
     assert.equal(cancelledResult.status, "cancelled");
     assert.deepEqual(cancelledResult.approvalRecords, [{ id: cancellation.id, tool, target: name, outcome: "cancelled" }]);
+
+    const blockedName = "approval-disabled.txt";
+    const blocked = await requestSave({ filename: blockedName, existing: false });
+    const proposal = (await pending(blocked)).approval;
+    const policy = `/api/admin/workspaces/${workspaceId}/tool-policy`;
+    const change = (disabled) => ({ tool, disabled, reason: "Workbench approval regression" });
+    await http(policy, { ...ownerA, data: change(true), expect: 401 });
+    await authenticateOperator();
+    await json(policy, { account: "ops", data: change(true) });
+    assert.deepEqual((await json(policy, { account: "ops" })).disabled, [tool]);
+    await json(policy, { account: "ops", data: change(false) });
+    await decide(blocked, proposal.id, "approve", ownerA, 409);
+    const blockedResult = await finish(blocked);
+    assert.equal(blockedResult.error, "toolDisabled");
+    assert.deepEqual(blockedResult.approvalRecords, [{ id: proposal.id, tool, target: blockedName, outcome: "disabled" }]);
+    await http(filePath(blockedName), { ...ownerA, expect: 404 });
   } finally { await db.end(); }
-  await member(ownerA.account, ownerA.workspace, memberA.account, "member");
-  const revoked = await requestSave({ actor: memberA });
-  const memberApproval = (await pending(revoked)).approval;
-  await member(ownerA.account, ownerA.workspace, memberA.account, "remove");
-  await decide(revoked, memberApproval.id, "approve", memberA, 404);
-  assert.equal((await finish(revoked)).status, "cancelled");
-  assert.equal(await read(), "reviewed");
-  console.log("Workspace creation and overwrite approval verified, including rejection, restart, changed target, authorization, expiry and revocation");
+  console.log("Workspace creation and overwrite approval verified, including rejection, restart, changed target, authorization, expiry and cancellation");
 }

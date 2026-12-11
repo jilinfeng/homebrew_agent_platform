@@ -4,7 +4,7 @@ import { RequestError } from "../request.js";
 
 export async function stagedChatFiles(client, runId) {
   const { rows } = await client.query(`
-    SELECT id, name, content, size, sha256, staged_at FROM p5_chat_artifact_staging
+    SELECT id, name, content, size, sha256, staged_at, source_path AS "sourcePath" FROM p5_chat_artifact_staging
     WHERE run_id = $1 ORDER BY position`, [runId]);
   return rows;
 }
@@ -32,9 +32,9 @@ export async function stageChatFile(client, run, operationId, file, authorize) {
     if (count >= 8) throw new RequestError("artifactLimit", 409);
     await connection.query(`
       INSERT INTO p5_chat_artifact_staging(id, workspace_id, session_id, run_id, project_id,
-        operation_id, name, content, size, sha256, position)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-    [id, run.workspace_id, run.session_id, run.id, run.project_id ?? null, operationId, name, file.content, size, sha256, count]);
+        operation_id, name, content, size, sha256, position, source_path)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [id, run.workspace_id, run.session_id, run.id, run.project_id ?? null, operationId, name, file.content, size, sha256, count, file.sourcePath]);
     return { id, name };
   });
 }

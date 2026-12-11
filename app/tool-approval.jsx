@@ -23,6 +23,7 @@ export function ToolApprovalHistory({ records, locale }) {
     unknown: zh ? "待核对" : "Outcome unknown",
     changed: zh ? "目标已变化" : "Target changed",
     failed: zh ? "执行失败" : "Failed",
+    disabled: zh ? "工具已停用" : "Tool disabled",
   };
   return records.map(({ id, outcome, tool, target }) => <details key={id} className="tool-approval tool-approval-history">
     <summary>{approvalAction(tool, zh)} · {labels[outcome] ?? outcome}</summary>
@@ -30,7 +31,7 @@ export function ToolApprovalHistory({ records, locale }) {
   </details>);
 }
 
-export function ToolApproval({ approval, decision, canDecide, locale, workspaceName, decide }) {
+export function ToolApproval({ approval, decision, locale, workspaceName, decide }) {
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState("");
   const zh = locale === "zh-CN";
@@ -52,12 +53,14 @@ export function ToolApproval({ approval, decision, canDecide, locale, workspaceN
     }
   }
   return <section className="tool-approval" aria-label={zh ? "工具执行确认" : "Tool approval"}>
-    <strong>{zh ? "等待人工确认" : "Approval required"}</strong>
+    <strong>{decision === "approve" ? (zh ? "正在恢复执行" : "Resuming execution") :
+      decision === "reject" ? (zh ? "已拒绝，正在结束本轮" : "Rejected. Ending the run.") : (zh ? "等待人工确认" : "Approval required")}</strong>
     {approval.replaces && <p role="status">{zh
       ? "目标文件、待保存内容或工作目录自上次确认后发生变化，请查看更新后的请求。"
       : "The target, proposed contents, or working directory changed after your last decision. Review the updated request."}</p>}
     <p>{approvalAction(approval.tool, zh)} {args.name && <code>{args.name}</code>}</p>
     <small>{target} · {projectTarget ? approval.projectId : workspaceName}</small>
+    {projectTarget && <small>{zh ? "工作目录" : "Working directory"} · /{approval.workDir}</small>}
     {args.path && <p>{zh ? "来源文件" : "Source file"} <code>{args.path}</code></p>}
     {args.command && <pre>{args.command}</pre>}
     {approval.before != null && <details><summary>{zh ? "当前文件内容" : "Current contents"}</summary><pre>{approval.before}</pre></details>}
@@ -65,9 +68,8 @@ export function ToolApproval({ approval, decision, canDecide, locale, workspaceN
     {args.oldText != null && <><p>{zh ? "将替换以下文本" : "Replace this text"}</p><pre>{args.oldText}</pre>
       <p>{zh ? "替换为" : "With"}</p><pre>{args.newText}</pre></>}
     <p>{zh ? "有效至" : "Expires"} {new Date(approval.expiresAt).toLocaleString(locale)}</p>
-    {decision ? <p>{zh ? "决定已提交，等待处理。" : "Decision recorded. Waiting for the worker."}</p> : canDecide ? <div><button disabled={submitted} onClick={() => submit("approve")}>{zh ? "批准这一次" : "Approve once"}</button>
-      <button disabled={submitted} onClick={() => submit("reject")}>{zh ? "拒绝并结束本轮" : "Reject and end turn"}</button></div>
-      : <p>{zh ? "等待发起人处理。" : "Waiting for the requester."}</p>}
+    {decision ? <p>{zh ? "决定已提交，等待处理。" : "Decision recorded. Waiting for the worker."}</p> : <div><button disabled={submitted} onClick={() => submit("approve")}>{zh ? "批准这一次" : "Approve once"}</button>
+      <button disabled={submitted} onClick={() => submit("reject")}>{zh ? "拒绝并结束本轮" : "Reject and end turn"}</button></div>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

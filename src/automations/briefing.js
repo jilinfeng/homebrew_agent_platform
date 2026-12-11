@@ -7,6 +7,7 @@ import { workspaceModel } from "../agent-runtime/model-credentials.js";
 import { fetchDeepSeekPage } from "../agent-runtime/web/web-access.js";
 import { liveWebTools, readWebSources, sourceURL, webSourcesMarkdown } from "../agent-runtime/web/live-web.js";
 import { checkRunTools } from "../capabilities/run-capabilities.js";
+import { usageOperation } from "../usage/runtime.js";
 
 export class BriefingError extends Error {}
 
@@ -19,9 +20,9 @@ export async function dailyBriefingInstructions() {
 
 export async function draftBriefing(run, controller, capabilities = {
   tools: [], extensions: [], extensionTools: [], mcpNames: [], prompt: "",
-}) {
-  const { profile, searchKey } = await workspaceModel(run);
-  const web = liveWebTools(searchKey);
+}, model, usageMeter) {
+  const { profile, searchKey, authorizeWeb } = model ?? await workspaceModel(run);
+  const web = liveWebTools(searchKey, authorizeWeb);
   if (!web.extensionTools.length) throw new BriefingError("webUnavailable");
   const skill = await dailyBriefingInstructions();
   const runDir = resolve(process.env.P1_DATA_DIR || ".p1-data", "briefing-work", run.workspace_id, run.id);
@@ -31,16 +32,18 @@ export async function draftBriefing(run, controller, capabilities = {
   let answer = "";
   let stopReason;
   let session;
+  let manager;
   let unsubscribe;
   let rewriting = false;
   const abort = () => { void session?.abort().catch(() => {}); };
 
   try {
     const extensionTools = [...web.extensionTools, ...capabilities.extensionTools];
+    const tools = usageMeter ? capabilities.tools.map((tool) => usageMeter.wrapTool(tool, () => manager)) : capabilities.tools;
     const worker = await createWorker({
       ...web, runDir, profile, smokeContext: false,
       workspaceSkill: capabilities.skill,
-      tools: capabilities.tools,
+      tools, usageMeter,
       extensionFactories: [...web.extensionFactories, ...capabilities.extensions, (pi) => {
         pi.on("before_agent_start", () => {
           // Pi's MCP extension can re-enable discovery at the start of a prompt.
@@ -53,7 +56,7 @@ export async function draftBriefing(run, controller, capabilities = {
         skill, capabilities.prompt,
       ].filter(Boolean).join("\n\n"),
     });
-    ({ session } = await worker.openSession());
+    ({ session, manager } = await worker.openSession());
     checkRunTools(session, [...extensionTools, ...capabilities.tools.map(({ name }) => name)], capabilities.mcpNames);
     controller.signal.throwIfAborted();
     controller.signal.addEventListener("abort", abort, { once: true });
@@ -82,10 +85,14 @@ export async function draftBriefing(run, controller, capabilities = {
       expandPromptTemplates: false,
     });
     await session.waitForIdle();
+    usageMeter?.check();
     controller.signal.throwIfAborted();
     if (searched.size && !fetched.size) {
       for (const url of [...searched].slice(0, 3)) {
-        const page = await fetchDeepSeekPage(url, controller.signal, searchKey).catch(() => null);
+        await authorizeWeb?.();
+        const fetchPage = () => fetchDeepSeekPage(url, controller.signal, searchKey).catch(() => null);
+        const page = usageMeter ? await usageMeter.tool("fetch_content", usageOperation("briefing-fallback", url),
+          fetchPage, { signal: controller.signal }) : await fetchPage();
         controller.signal.throwIfAborted();
         if (!page) continue;
         fetched.set(url, { url, title: page.title.replace(/[\r\n]/g, " ").slice(0, 180) });
@@ -97,6 +104,7 @@ export async function draftBriefing(run, controller, capabilities = {
           JSON.stringify({ url, title: page.title, content: page.content.slice(0, 16000) }),
         ].join("\n\n"), { expandPromptTemplates: false });
         await session.waitForIdle();
+        usageMeter?.check();
         controller.signal.throwIfAborted();
         break;
       }

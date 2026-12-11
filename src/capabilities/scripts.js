@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { RequestError } from "../workbench/request.js";
 import { readWorkspaceFile, validFileName } from "../workbench/workspaces/files.js";
+import { waitForSandbox } from "./sandbox-readiness.js";
 
 const script = "text-summary";
-const runnerProtocol = 2;
+const runnerProtocol = 3;
 const readyWindow = 10000;
 const runWindow = 45000;
 
@@ -55,8 +56,11 @@ export async function scriptSettings() {
   }
 }
 
-export async function draftScript(run, signal) {
-  if (run.script_id !== script || !(await scriptSettings()).length) throw new ScriptError("scriptUnavailable");
+export async function draftScript(run, signal, deadline) {
+  const spool = process.env.P3_SANDBOX_SPOOL;
+  if (run.script_id !== script || !spool || !await waitForSandbox(async () => (await scriptSettings()).length > 0, signal)) {
+    throw new ScriptError("scriptUnavailable");
+  }
   let text;
   try {
     text = await readWorkspaceFile(run.workspace_id, run.script_input);
@@ -64,14 +68,15 @@ export async function draftScript(run, signal) {
     throw new ScriptError("scriptInputUnavailable");
   }
   signal.throwIfAborted();
-  const spool = process.env.P3_SANDBOX_SPOOL;
   const token = randomUUID();
   const request = join(spool, "requests", `${token}.json`);
   const response = join(spool, "responses", `${token}.json`);
   const temporary = `${request}.tmp`;
   const expiresAt = Date.now() + runWindow;
+  const { cpuMillis, memoryMiB, pids } = run.limits;
   try {
-    await writeFile(temporary, JSON.stringify({ protocol: runnerProtocol, script, expiresAt, text }), { flag: "wx", mode: 0o600 });
+    await writeFile(temporary, JSON.stringify({ protocol: runnerProtocol, script, expiresAt, text,
+      limits: { cpuMillis, memoryMiB, pids }, deadline }), { flag: "wx", mode: 0o600 });
     await rename(temporary, request);
     while (Date.now() < expiresAt) {
       await delay(250, undefined, { signal });
@@ -82,6 +87,7 @@ export async function draftScript(run, signal) {
       if (!reply) continue;
       const exitCode = Number.isInteger(reply.exitCode) && reply.exitCode >= 0 && reply.exitCode <= 255
         ? reply.exitCode : null;
+      if (reply.status === "resourceMemoryFull") throw new ScriptError(reply.status, exitCode);
       if (reply.status === "timeout") throw new ScriptError("timeout", exitCode);
       if (reply.status !== "ok" || exitCode !== 0 || !Array.isArray(reply.artifacts) || !reply.artifacts.length) {
         throw new ScriptError("scriptFailed", exitCode);

@@ -12,19 +12,18 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
   WHERE r.status IN ('queued','running') AND (
     r.approval IS NULL OR r.approval_decision IS NOT NULL OR r.cancel_requested
     OR (r.approval->>'expiresAt')::timestamptz <= now()
-    OR workbench_scope.role_for(r.workspace_id,r.actor_id) IS NULL
     OR EXISTS (SELECT FROM public.p5_chat_sandbox_slots s WHERE s.run_id=r.id)
   ) ORDER BY r.created_at,r.id
 $$;
 
--- The Web role may record a decision only for the authenticated requester.
+-- The Web role may record decisions only in the signed-in account's workspace.
 CREATE FUNCTION workbench_scope.decide_approval(target uuid, request_id uuid, choice text)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE previous text; next_seq integer; workspace uuid := workbench_scope.workspace();
 BEGIN
-  IF choice IS NULL OR choice NOT IN ('approve','reject') OR workbench_scope.actor_role() IS NULL THEN RETURN false; END IF;
+  IF choice IS NULL OR choice NOT IN ('approve','reject') OR workspace IS NULL OR workspace IS DISTINCT FROM workbench_scope.user_workspace() THEN RETURN false; END IF;
   SELECT r.approval_decision INTO previous FROM public.p1_runs r
-    WHERE r.id=target AND r.workspace_id=workspace AND r.actor_id=workbench_scope.actor()
+    WHERE r.id=target AND r.workspace_id=workspace
       AND r.status='running' AND NOT r.cancel_requested AND r.approval->>'id'=request_id::text
       AND (r.approval->>'expiresAt')::timestamptz > clock_timestamp() FOR UPDATE;
   IF NOT FOUND THEN RETURN false; END IF;

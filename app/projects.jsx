@@ -253,14 +253,14 @@ function ProjectFileBrowser({ api, copy, project, session, reloadShared }) {
   </>;
 }
 
-function ProjectDetail({ summary, api, currentChat, locale, onChat, onNew, onArtifact, onBack, backRef }) {
+function ProjectDetail({ summary, api, currentChat, locale, onChat, onNew, onArtifact, onBack, backRef, reviewSession }) {
   const copy = projectCopy[locale];
   const [project, setProject] = useState(null);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const openedFromChat = currentChat?.projectId === summary.id;
-  const [tab, setTab] = useState("chats");
-  const [session, setSession] = useState("");
+  const [tab, setTab] = useState(reviewSession ? "files" : "chats");
+  const [session, setSession] = useState(reviewSession ?? "");
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
   const Kind = summary.git ? GitBranch : Folder;
 
@@ -316,7 +316,7 @@ function ProjectDetail({ summary, api, currentChat, locale, onChat, onNew, onArt
   </section>;
 }
 
-export default function Projects({ api, locale, directory, currentChat, projectId, onChat, onNew, onArtifact }) {
+export default function Projects({ api, locale, directory, currentChat, projectId, onChat, onNew, onArtifact, reviewSession }) {
   const copy = projectCopy[locale];
   const [selectedId, setSelectedId] = useState(projectId ?? "");
   const [showDetail, setShowDetail] = useState(Boolean(projectId));
@@ -378,6 +378,7 @@ export default function Projects({ api, locale, directory, currentChat, projectI
           </p>}
         </section>
         {selected && <ProjectDetail key={selected.id} summary={selected} api={api} currentChat={currentChat} locale={locale}
+          reviewSession={selected.id === projectId ? reviewSession : null}
           onChat={onChat} onNew={onNew} onArtifact={onArtifact} onBack={closeProject} backRef={back} />}
       </div>
     </div>

@@ -1,3 +1,5 @@
+import { transaction } from "../database/client.js";
+import { lockStorage, workspaceStorage } from "../resources/storage.js";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { open, rename, unlink, writeFile } from "node:fs/promises";
@@ -8,8 +10,9 @@ import { RequestError, uuid } from "../workbench/request.js";
 import { getArtifact, readArtifact } from "../workbench/artifacts/artifacts.js";
 import { stageChatFile, stagedChatFile } from "../workbench/artifacts/chat-staging.js";
 import { listFiles, saveWorkspaceFile, workspaceFileSnapshot } from "../workbench/workspaces/files.js";
+import { waitForSandbox } from "./sandbox-readiness.js";
 
-const protocol = 2;
+const protocol = 5;
 const maxMessage = 2 * 1024 * 1024;
 const name = Type.String({ minLength: 1, maxLength: 120 });
 const path = Type.String({ minLength: 1, maxLength: 512 });
@@ -78,13 +81,14 @@ export async function closeChatSandbox(client, runId) {
   return slot === "active";
 }
 
-export async function cleanupChatSandbox({ id, tenant_id: tenant, workspace_id: workspace }) {
-  if ((await exchange(id, "cleanup", { tenant, workspace })).status !== "cleaned") {
+export async function cleanupChatSandbox({ id, workspace_id: workspace }) {
+  if ((await exchange(id, "cleanup", { workspace })).status !== "cleaned") {
     throw new RequestError("chatSandboxUnavailable", 503);
   }
 }
 
-export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, imported = new Map(), review = {} }) {
+export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, imported = new Map(), review = {}, timeLeft }) {
+  const workspace = run.workspace_id;
   let ready = false;
   let unusable = false;
   let tail = Promise.resolve();
@@ -92,7 +96,7 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
   async function authorize(connection = client) {
     signal.throwIfAborted();
     const { rows: [state] } = await connection.query(`
-      SELECT status = 'running' AND NOT cancel_requested AND workbench_scope.run_allowed(actor_id) AS allowed
+      SELECT status = 'running' AND NOT cancel_requested AS allowed
       FROM p1_runs WHERE id = $1`, [run.id]);
     if (!state?.allowed) throw new RequestError("chatSandboxUnauthorized", 403);
   }
@@ -101,9 +105,14 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
     if (unusable) throw new RequestError("chatSandboxUnavailable", 503);
     if (ready) return;
     const spool = process.env.P3_SANDBOX_SPOOL;
-    const heartbeat = spool && await message(join(spool, "ready.json"), 512).catch(() => null);
-    if (!heartbeat || heartbeat.chatProtocol !== protocol || !Number.isFinite(heartbeat.at) ||
-        Math.abs(Date.now() - heartbeat.at) >= 10000) throw new RequestError("chatSandboxUnavailable", 503);
+    if (!spool || !await waitForSandbox(async () => {
+      const heartbeat = await message(join(spool, "ready.json"), 512).catch(() => null);
+      return heartbeat?.chatProtocol === protocol && Number.isFinite(heartbeat.at) &&
+        Math.abs(Date.now() - heartbeat.at) < 10000;
+    }, signal)) {
+      unusable = true;
+      throw new RequestError("chatSandboxUnavailable", 503);
+    }
     let queued = false;
     for (;;) {
       await authorize();
@@ -120,14 +129,25 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
     }
     try {
       const work = await prepareWork?.();
-      const scope = { tenant: run.tenant_id, workspace: run.workspace_id, session: run.session_id,
-        project: run.project_id, git: work?.git };
       const operation = run.approval || run.approval_resume ? "resume" : "start";
-      if ((await exchange(run.id, operation, scope, signal)).status !== "ready") throw new Error("Sandbox failed to start");
+      const launch = async (storageBytes = null) => {
+        const { concurrency, cpuMillis, memoryMiB, pids } = run.limits;
+        const scope = { workspace, session: run.session_id,
+          project: run.project_id, git: work?.git, workDir: run.work_dir, storageBytes,
+          limits: { concurrency, cpuMillis, memoryMiB, pids, durationMs: Math.floor(timeLeft()) } };
+        return (await exchange(run.id, operation, scope, signal)).status;
+      };
+      const status = run.project_id
+        ? await transaction(client, async (connection) => launch(await lockStorage(connection, workspace)))
+        : await launch();
+      if (status === "invalidWorkDirectory") throw new RequestError("workDirectoryMissing", 409);
+      if (["resourceSandboxStorageFull", "resourceMemoryFull"].includes(status)) throw new RequestError(status, 429);
+      if (status !== "ready") throw new Error("Sandbox failed to start");
       ready = true;
       if (queued) await onQueue("active");
-    } catch {
+    } catch (error) {
       unusable = true;
+      if (error instanceof RequestError) throw error;
       throw new RequestError("chatSandboxUnavailable", 503);
     }
   }
@@ -136,16 +156,36 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
     await authorize();
     await start();
     await authorize();
+    const modifying = run.project_id && ["write", "edit", "import", "bash"].includes(operation);
     let result;
     try {
-      result = await exchange(run.id, operation, { ...args, operation }, signal);
-      if (result.status !== "ok" && result.status !== "toolError") throw new Error("Sandbox failed");
-    } catch {
-      // The host may have already executed a command when the response was lost.
+      result = modifying ? await transaction(client, async (connection) => {
+        await authorize(connection);
+        const limit = await lockStorage(connection, workspace);
+        const storageAvailable = limit == null ? null : Math.max(0, limit - (await workspaceStorage(workspace)).bytes);
+        signal.throwIfAborted();
+        // Wait for the local supervisor to acknowledge promotion before releasing the storage lock.
+        return exchange(run.id, operation, { ...args, storageAvailable,
+          writeDeadline: Date.now() + Math.floor(timeLeft()) });
+      }) : await exchange(run.id, operation, args, signal);
+    } catch (error) {
+      // The host may already have executed the command when the response was lost.
+      unusable = true;
+      if (error instanceof RequestError) throw error;
+      throw new RequestError("chatSandboxUnavailable", 503);
+    }
+    if (["workDirectoryChanged", "timeout", "resourceMemoryFull"].includes(result.status)) {
+      unusable = true;
+      throw new RequestError(result.status, result.status === "workDirectoryChanged" ? 409 : 429);
+    }
+    if (["resourceStorageFull", "resourceSandboxStorageFull", "resourcePidsFull"].includes(result.status)) {
+      throw new RequestError(result.status, 429);
+    }
+    if (result.status === "toolError") throw new Error(result.message);
+    if (result.status !== "ok") {
       unusable = true;
       throw new RequestError("chatSandboxUnavailable", 503);
     }
-    if (result.status === "toolError") throw new Error(result.message);
     if (result.timedOut) unusable = true;
     return result;
   }
@@ -154,6 +194,10 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
   review.inspect = (name) => action("inspect", { name }).then((result) => result.content);
   review.fingerprint = () => action("fingerprint", {}).then((result) => result.version);
   review.export = (name) => action("export", { name }).then((result) => result.content);
+  review.importInput = async (artifact) => {
+    const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readArtifact(artifact));
+    await action("import", { name: artifact.path, content });
+  };
 
   function tool(toolName, description, properties, execute) {
     return {
@@ -171,7 +215,6 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
     };
   }
 
-  const workspace = run.workspace_id;
   return [
     tool("read", "Read UTF-8 text from a relative workspace path, /tmp or /output.", { name: path },
       async (args) => (await action("read", args)).content),
@@ -194,7 +237,7 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
     tool("import_artifact", "Copy a completed artifact from this workspace into this run by its artifact ID.",
       { id: Type.String({ pattern: uuid.source }), name }, async ({ id, name }) => {
         const artifact = await getArtifact(workspace, id);
-        if (run.project_id && artifact.project_id && artifact.project_id !== run.project_id) {
+        if (artifact.project_id && artifact.project_id !== run.project_id) {
           throw new RequestError("notFound", 404);
         }
         const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readArtifact(artifact));
@@ -216,7 +259,9 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
         const previous = await stagedChatFile(client, run.id, callId);
         if (previous) return `${previous.name} is staged for download. Artifact ID: ${previous.id}.`;
         const { content } = await action("export", { name: path });
-        const { id } = await stageChatFile(client, run, callId, { name, content }, authorize);
+        const sourcePath = path.startsWith("/work/") ? path.slice(6) : path;
+        const { id } = await stageChatFile(client, run, callId, { name, content, sourcePath:
+          !sourcePath.startsWith("/") && run.project_id && run.work_dir ? `${run.work_dir}/${sourcePath}` : sourcePath }, authorize);
         return `${name} is staged for download. Artifact ID: ${id}.`;
       }),
   ];

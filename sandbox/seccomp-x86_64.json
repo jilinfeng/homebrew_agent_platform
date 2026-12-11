@@ -12,7 +12,7 @@
         "getresuid", "getrlimit", "getsockname", "getsockopt", "gettid", "getuid", "ioctl", "kill", "link", "linkat", "lseek", "madvise",
         "memfd_create", "mkdir", "mkdirat", "mmap", "mprotect", "mremap", "munmap", "mount",
         "newfstatat", "open", "openat", "pipe", "pipe2", "pivot_root", "poll", "ppoll", "prctl", "pread64", "rename", "renameat", "renameat2",
-        "prlimit64", "read", "readlink", "readlinkat", "readv", "recvmsg", "rseq", "recvfrom", "sendto", "setsockopt",
+        "prlimit64", "read", "readlink", "readlinkat", "readv", "recvmsg", "restart_syscall", "rseq", "recvfrom", "sendto", "setsockopt",
         "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sched_getaffinity", "sched_yield", "signalfd4", "rmdir",
         "sendmsg", "set_robust_list", "set_tid_address", "setgroups", "setresgid", "setresuid",
         "setsid", "setpgid", "getpgrp", "sigaltstack", "stat", "statx", "symlink", "symlinkat", "socketpair", "tgkill", "umask", "umount2", "timerfd_create", "timerfd_settime",

@@ -1,3 +1,6 @@
+import { testOperations } from "./verify-operations.mjs";
+import { evaluate, recordCase } from "./evaluation-report.mjs";
+import { testResources } from "./verify-resources.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -10,8 +13,12 @@ import pg from "pg";
 import { testChatSandbox } from "./verify-p5-chat.mjs";
 import { testToolApprovals } from "./verify-tool-approvals.mjs";
 import { testProjects } from "./verify-p5-projects.mjs";
+import { testAdmin } from "./verify-admin.mjs";
+import { testConfiguration } from "./verify-configuration.mjs";
+import { testUsage } from "./verify-usage.mjs";
+import { testNotifications } from "./verify-notifications.mjs";
 
-// Run against the isolated, upgraded fixture described in the P5 implementation checklist.
+// Run against the two private workspaces seeded in a disposable PostgreSQL instance.
 const { P5_TEST_URL, P5_TEST_FIXTURE, P5_TEST_ACCOUNT_PASSWORD, WORKBENCH_WEB_DB_PASSWORD, WORKBENCH_WORKER_DB_PASSWORD } = process.env;
 const base = new URL(P5_TEST_URL);
 assert.equal(base.hostname, "127.0.0.1");
@@ -20,24 +27,24 @@ assert.match(process.env.PGDATABASE, /^p5_/);
 assert.ok(P5_TEST_ACCOUNT_PASSWORD && WORKBENCH_WEB_DB_PASSWORD && WORKBENCH_WORKER_DB_PASSWORD);
 const fixture = JSON.parse(await readFile(P5_TEST_FIXTURE, "utf8"));
 const { a, b } = fixture;
-const members = "/api/workspaces/members";
 const api = "/api/workbench";
 const automations = "/api/automations";
 const sessions = new Map();
+const httpTimeout = process.env.P5_TEST_REAL_SANDBOX === "1" ? 45000 : 15000;
+const settleTimeout = process.env.P5_TEST_REAL_SANDBOX === "1" ? 120000 : 30000;
 
-async function http(path, { account, workspace, data, method, expect = 200, headers: extra } = {}) {
+async function http(path, { account, data, method, expect = 200, headers: extra } = {}) {
   const headers = { ...extra };
   if (account) headers.cookie = sessions.get(account);
-  if (workspace) headers["x-workbench-workspace"] = workspace;
   if (data !== undefined) {
     headers["Content-Type"] = "application/json";
-    headers.origin = base.origin;
+    headers.origin ??= base.origin;
   }
   const response = await fetch(new URL(path, base), {
     method: method ?? (data === undefined ? "GET" : "POST"),
     headers,
     body: data === undefined ? undefined : JSON.stringify(data),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(httpTimeout),
   });
   if (![expect].flat().includes(response.status)) {
     throw new Error(`${account ?? "anonymous"} ${path}: expected ${expect}, received ${response.status} ${await response.text()}`);
@@ -49,23 +56,21 @@ async function json(path, options) {
   return (await http(path, options)).json();
 }
 
-async function member(account, workspace, user, action, expect = 200) {
-  return json(members, { account, workspace, data: { email: `${user}@example.test`, action }, expect });
-}
-
-async function chat(account, workspace, prompt, id = randomUUID(), projectId = null) {
+async function chat(account, prompt, id = randomUUID(), projectId = null, execution = {}) {
   const runId = randomUUID();
-  await json("/api/chat", { account, workspace, data: { id, runId, model: "qwen", prompt, projectId }, expect: 202 });
+  await json("/api/chat", { account, data: { id, runId, model: "qwen", prompt, projectId, ...execution }, expect: 202 });
   return { id, runId };
 }
 
 async function eventually(operation, check) {
-  for (let n = 0; n < 220; n++) {
-    const value = await operation();
+  const deadline = performance.now() + settleTimeout;
+  let value;
+  do {
+    value = await operation();
     if (check(value)) return value;
     await delay(120);
-  }
-  throw new Error("Timed out waiting for an expected test result");
+  } while (performance.now() < deadline);
+  throw new Error(`Timed out waiting for an expected test result (last status: ${value?.status ?? "unavailable"}, error: ${value?.error ?? "none"})`);
 }
 
 async function scope(client, userId, workspace) {
@@ -74,7 +79,7 @@ async function scope(client, userId, workspace) {
     [userId, workspace]);
 }
 
-async function checkTenantWrites(client, table, other) {
+async function checkForeignWrites(client, table, other) {
   const { rows: [{ column }] } = await client.query(`
     SELECT (SELECT attname FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0
       AND NOT attisdropped AND has_column_privilege(current_user, $1::text, attname::text, 'UPDATE') ORDER BY attnum LIMIT 1) AS column`, [table]);
@@ -111,7 +116,7 @@ async function databaseIsolation(role, password) {
     `, [tables]);
     assert.equal(rows.length, tables.length);
     assert.ok(rows.every(({ relrowsecurity }) => relrowsecurity));
-    const controlTables = ["p1_tenants", "p1_workspaces", "p5_members", "p5_chat_sandbox_slots", "p5_chat_sandbox_turns"];
+    const controlTables = ["p1_workspaces", "p5_chat_sandbox_slots", "p5_chat_sandbox_turns"];
     const controls = await client.query("SELECT relrowsecurity FROM pg_class WHERE relname = ANY($1)", [controlTables]);
     assert.equal(controls.rowCount, controlTables.length);
     assert.ok(controls.rows.every(({ relrowsecurity }) => relrowsecurity));
@@ -125,13 +130,11 @@ async function databaseIsolation(role, password) {
       await scope(client, target.userId, target.workspaceId);
       if (role === "workbench_web") {
         assert.deepEqual((await client.query("SELECT id FROM p1_workspaces")).rows, [{ id: target.workspaceId }]);
-        assert.deepEqual((await client.query("SELECT user_id FROM p5_members")).rows, [{ user_id: target.userId }]);
-        assert.equal((await client.query("SELECT id FROM p1_tenants")).rowCount, 1);
       }
       for (const table of tables) {
         const { rows: [entry] } = await client.query(`SELECT array_agg(DISTINCT workspace_id) AS owners FROM ${table}`);
         assert.deepEqual(entry.owners, [target.workspaceId], `${role}: ${table}`);
-        await checkTenantWrites(client, table, other);
+        await checkForeignWrites(client, table, other);
       }
       const [update, column] = role === "workbench_web" ? ["p1_sessions", "updated_at"] : ["p2_runs", "finished_at"];
       assert.equal((await client.query(`UPDATE ${update} SET ${column} = clock_timestamp() WHERE workspace_id = $1`,
@@ -204,9 +207,9 @@ async function sandboxQuota() {
       await admin.query("INSERT INTO p1_sessions (id, workspace_id, title) VALUES ($1, $2, 'quota fixture')",
         [session, target.workspaceId]);
       await admin.query(`
-        INSERT INTO p1_runs(id, session_id, workspace_id, actor_id, model, locale, prompt, status)
-        VALUES ($1, $2, $3, $4, 'qwen', 'en', 'quota fixture', 'running')`,
-      [id, session, target.workspaceId, target.userId]);
+        INSERT INTO p1_runs(id, session_id, workspace_id, model, locale, prompt, status)
+        VALUES ($1, $2, $3, 'qwen', 'en', 'quota fixture', 'running')`,
+      [id, session, target.workspaceId]);
     }
     assert.deepEqual(await Promise.all([slot(0, reserve), slot(4, reserve)]), ["active", "active"]);
     const waiting = await Promise.all([slot(1, reserve), slot(2, reserve), slot(3, reserve)]);
@@ -221,11 +224,10 @@ async function sandboxQuota() {
     await admin.query("DELETE FROM p1_sessions WHERE id = ANY($1)", [cases.map(({ session }) => session)]);
     await Promise.all([admin, ...workers].map((client) => client.end()));
   }
-  console.log("Across separate Worker connections: one active slot per tenant, waiting cap and global cap, scoped release and slot reuse passed");
+  console.log("Across separate Worker connections: one active slot per private workspace, waiting cap and global cap, scoped release and slot reuse passed");
 }
 
-for (const [index, account] of ["owner-a", "owner-b", "admin-a", "member-a", "dual-a"].entries()) {
-  if (index === 3) await delay(11000); // Better Auth throttles sign-ins from the same address.
+for (const account of ["owner-a", "owner-b", "fresh"]) {
   const response = await http("/api/auth/sign-in/email", {
     data: { email: `${account}@example.test`, password: P5_TEST_ACCOUNT_PASSWORD },
   });
@@ -235,28 +237,30 @@ for (const [index, account] of ["owner-a", "owner-b", "admin-a", "member-a", "du
 }
 const ownerA = { account: "owner-a", workspace: a.workspaceId };
 const ownerB = { account: "owner-b", workspace: b.workspaceId };
-const memberA = { account: "member-a", workspace: a.workspaceId };
-const dual = { account: "dual-a", workspace: a.workspaceId };
 
-await http("/api/workspaces", { expect: 401 });
-assert.equal((await json("/api/workspaces", ownerA))[0].id, a.workspaceId);
-await member("owner-a", a.workspaceId, "admin-a", "admin");
-await member("admin-a", a.workspaceId, "member-a", "member");
-await member("admin-a", a.workspaceId, "owner-a", "remove", 403);
-await member("member-a", a.workspaceId, "dual-a", "member", 403);
-await member("owner-a", a.workspaceId, "dual-a", "member");
-await member("owner-b", b.workspaceId, "dual-a", "admin");
-const access = new Map((await json("/api/workspaces", dual)).map(({ id, role }) => [id, role]));
-assert.equal(access.get(a.workspaceId), "member");
-assert.equal(access.get(b.workspaceId), "admin");
-for (const [home, other, label] of [[a, b, "a"], [b, a, "b"]]) {
-  const space = { account: "dual-a", workspace: home.workspaceId };
+await http("/api/workspace", { expect: 401 });
+const initialized = await Promise.all(Array.from({ length: 4 }, () => json("/api/workspace", { account: "fresh" })));
+assert.ok(initialized[0].id && initialized.every(({ id }) => id === initialized[0].id));
+assert.notEqual(initialized[0].id, a.workspaceId);
+assert.notEqual(initialized[0].id, b.workspaceId);
+assert.deepEqual(await json("/api/workspace", ownerA), { id: a.workspaceId });
+assert.deepEqual(await json("/api/workspace", ownerB), { id: b.workspaceId });
+const foreignSelection = { ...ownerA, headers: { "x-workbench-workspace": b.workspaceId } };
+assert.deepEqual(await json(`/api/workspace?workspace=${b.workspaceId}`, foreignSelection), { id: a.workspaceId });
+assert.equal(await (await http(`${api}/files?name=same-name.txt&workspace=${b.workspaceId}`, foreignSelection)).text(), "old workspace a");
+await json(`${api}/files?workspace=${b.workspaceId}`, {
+  ...foreignSelection, data: { name: "private-write.txt", content: "owned by account A" },
+});
+assert.equal(await (await http(`${api}/files?name=private-write.txt`, ownerA)).text(), "owned by account A");
+await http(`${api}/files?name=private-write.txt`, { ...ownerB, expect: 404 });
+await http("/api/workspaces/members", { ...ownerA, expect: 404 });
+for (const [home, other, label, space] of [[a, b, "a", ownerA], [b, a, "b", ownerB]]) {
   assert.deepEqual((await json(`${api}/chats?q=legacy`, space)).map(({ id }) => id), [home.chat]);
-  assert.equal((await json(`${api}/chats/${home.chat}`, { account: "dual-a" })).runs[0].seq, 2);
+  assert.equal((await json(`${api}/chats/${home.chat}`, space)).runs[0].seq, 2);
   assert.equal(await (await http(`${api}/files?name=same-name.txt`, space)).text(), `old workspace ${label}`);
-  assert.equal(await (await http(`${api}/artifacts/${home.artifact}/download`, { account: "dual-a" })).text(),
+  assert.equal(await (await http(`${api}/artifacts/${home.artifact}/download`, space)).text(),
     `# Historic artifact ${label}\n`);
-  assert.equal(await (await http(`${automations}/runs/${home.report}/report`, { account: "dual-a" })).text(),
+  assert.equal(await (await http(`${automations}/runs/${home.report}/report`, space)).text(),
     `# Old report ${label}\n`);
   await http(`${api}/chats/${other.chat}`, { ...space, expect: 404 });
   assert.equal((await json("/api/capabilities/memory", space))[0].id, home.memory);
@@ -269,22 +273,24 @@ for (const [home, other, label] of [[a, b, "a"], [b, a, "b"]]) {
 await http(`${api}/artifacts/${b.artifact}/preview`, { account: "owner-a", expect: 404 });
 await http(`${automations}/runs/${b.report}/report`, { account: "owner-a", expect: 404 });
 await http(`${api}/runs/${b.run}/events`, { ...ownerA, expect: 404 });
-await http("/api/capabilities/context7", { ...memberA, method: "PATCH", data: { enabled: false }, expect: 403 });
-await http(`${automations}/tasks`, { ...memberA, data: {}, expect: 403 });
-console.log("HTTP login, workspace sharing, permissions and legacy links passed");
+await http(`${automations}/tasks/${b.task}/pause`, { ...ownerA, data: {}, expect: 404 });
+await http(`/api/capabilities/skills/${b.skill}/attachment?path=references%2Fsecret.md`, { ...ownerA, expect: 404 });
+console.log("Parallel workspace creation, account isolation and private resource links passed");
+
+await testAdmin({ http, json, chat, sessions, a, b });
 
 const isolationAdmin = new pg.Client();
 await isolationAdmin.connect();
 try {
-  for (const tenant of [a, b]) {
+  for (const fixture of [a, b]) {
     await isolationAdmin.query(`INSERT INTO p5_projects (id, workspace_id, name)
-      VALUES ($1, $2, 'isolation fixture')`, [tenant.chat, tenant.workspaceId]);
+      VALUES ($1, $2, 'isolation fixture')`, [fixture.chat, fixture.workspaceId]);
     await isolationAdmin.query(`
       INSERT INTO p5_chat_artifact_staging
         (id, workspace_id, session_id, run_id, project_id, operation_id, name, content, size, sha256, position)
       SELECT $1, workspace_id, session_id, id, $2, 'isolation-fixture', 'isolation.txt', 'test', 4, $3, 0
       FROM p1_runs WHERE session_id=$2 LIMIT 1`, [
-      tenant.chat, tenant.chat, createHash("sha256").update("test").digest("hex"),
+      fixture.chat, fixture.chat, createHash("sha256").update("test").digest("hex"),
     ]);
   }
   await databaseIsolation("workbench_web", WORKBENCH_WEB_DB_PASSWORD);
@@ -295,14 +301,12 @@ try {
   await isolationAdmin.end();
 }
 console.log("RLS, connection reuse and composite foreign keys passed with both database roles");
+recordCase("workspaceIsolation", "passed");
 await sandboxQuota();
 
-const queued = await chat("member-a", a.workspaceId, "queued revocation");
-await http(`${api}/runs/${queued.runId}/cancel`, { ...dual, data: {}, expect: 403 });
-const own = await chat("member-a", a.workspaceId, "own cancellation");
-await http(`${api}/runs/${own.runId}/cancel`, { ...memberA, data: {} });
-await member("owner-a", a.workspaceId, "member-a", "remove");
-await http(`${api}/runs/${queued.runId}/events`, { ...memberA, expect: 404 });
+const queued = await chat(ownerA.account, "queued cancellation");
+await http(`${api}/runs/${queued.runId}/cancel`, { ...ownerB, data: {}, expect: 404 });
+await http(`${api}/runs/${queued.runId}/cancel`, { ...ownerA, data: {} });
 
 const makeTask = (options) => json(`${automations}/tasks`, {
   ...options, expect: 201, data: { id: randomUUID(), title: "P5 validation", kind: "manual", model: "qwen",
@@ -313,77 +317,73 @@ const runNow = (options, task, id) =>
   json(`${automations}/tasks/${task.id}/run`, { ...options, expect: 202, data: { id } });
 const [runA, runB] = await Promise.all([runNow(ownerA, taskA, randomUUID()), runNow(ownerB, taskB, randomUUID())]);
 assert.deepEqual(await runNow(ownerA, taskA, runA.id), runA);
-const revokedManual = await runNow({ account: "admin-a", workspace: a.workspaceId }, taskA, randomUUID());
-await member("owner-a", a.workspaceId, "admin-a", "remove");
-const deliver = await chat("owner-a", a.workspaceId, "publish test file");
-const checkoutB = await chat("owner-b", b.workspaceId, "workspace B");
+const deliver = await chat("owner-a", "publish test file");
+const checkoutB = await chat("owner-b", "workspace B");
 const { id: scheduleId } = await json(`${automations}/tasks`, {
-  account: "dual-a", workspace: b.workspaceId, expect: 201,
+  ...ownerB, expect: 201,
   data: { id: randomUUID(), title: "Service-owned schedule", kind: "once", model: "qwen",
     fireAt: new Date(Date.now() + 7000).toISOString(), scriptId: "text-summary", scriptInput: "same-name.txt" },
 });
 const { id: cronId } = await json(`${automations}/tasks`, {
-  account: "dual-a", workspace: b.workspaceId, expect: 201,
+  ...ownerB, expect: 201,
   data: { id: randomUUID(), title: "Service-owned Cron", kind: "cron", cron: "* * * * *", model: "qwen",
     scriptId: "text-summary", scriptInput: "same-name.txt" },
 });
-await member("owner-b", b.workspaceId, "dual-a", "remove");
 
 const workerEnv = { ...process.env, PGUSER: "workbench_worker", PGPASSWORD: WORKBENCH_WORKER_DB_PASSWORD };
-const dispatch = spawn(process.execPath, ["--input-type=module", "-e", `
-  import { rawDatabase } from "./src/database/client.js";
-  import { automationBoss } from "./src/automations/queue.js";
-  import { dispatchCronTasks } from "./src/automations/tasks.js";
-  const queue = await automationBoss().start();
-  try {
-    const minute = Math.floor(Date.now() / 60000) * 60000 + 60000;
-    const previous = new Date(minute - 1000);
-    const now = new Date(minute);
-    await Promise.all([dispatchCronTasks(queue, previous, now), dispatchCronTasks(queue, previous, now)]);
-  } finally {
-    await queue.stop();
-    await rawDatabase().end();
-  }
-`], { stdio: "inherit", env: workerEnv });
-assert.equal((await once(dispatch, "exit"))[0], 0);
-const startWorker = () => spawn(process.execPath, ["src/orchestrator/run-worker.js"], { stdio: "inherit", env: workerEnv });
+const startWorker = () => spawn(process.execPath, ["--import", "./scripts/p5-feishu-fetch.mjs",
+  "src/orchestrator/run-worker.js"], { stdio: "inherit", env: workerEnv });
 let worker = startWorker();
 try {
   const chatRun = (run, options) => json(`${api}/chats/${run.id}`, options).then((chat) =>
     chat.runs.find(({ id }) => id === run.runId));
+  await eventually(() => chatRun(checkoutB, ownerB), ({ status }) => status === "completed");
+  const dispatch = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { rawDatabase } from "./src/database/client.js";
+    import { automationBoss } from "./src/automations/queue.js";
+    import { dispatchCronTasks } from "./src/automations/tasks.js";
+    const queue = await automationBoss().start();
+    try {
+      const minute = Math.floor(Date.now() / 60000) * 60000 + 60000;
+      const previous = new Date(minute - 1000);
+      const now = new Date(minute);
+      await Promise.all([dispatchCronTasks(queue, previous, now), dispatchCronTasks(queue, previous, now)]);
+    } finally {
+      await queue.stop();
+      await rawDatabase().end();
+    }
+  `], { stdio: "inherit", env: workerEnv });
+  assert.equal((await once(dispatch, "exit"))[0], 0);
   const result = await eventually(() => chatRun(deliver, ownerA), ({ status }) => status === "completed");
   assert.match(result.answer, /P5 synthetic reply/);
   assert.equal(result.artifacts.length, 1);
   assert.match(await (await http(`${api}/artifacts/${result.artifacts[0].id}/download`, ownerA)).text(), /P5 synthetic artifact/);
   assert.equal((await eventually(() => chatRun(checkoutB, ownerB), ({ status }) => status === "completed")).status, "completed");
   assert.equal((await eventually(() => chatRun(queued, ownerA), ({ status }) => status === "cancelled")).answer, "");
-  assert.equal((await eventually(() => chatRun(own, ownerA), ({ status }) => status === "cancelled")).answer, "");
   const replay = await http(`${api}/runs/${deliver.runId}/events?after=0`, { ...ownerA, headers: { "last-event-id": "1" } });
   const events = await replay.text();
   assert.doesNotMatch(events, /^id: 1$/m);
   assert.match(events, /"status":"completed"/);
 
-  const followUp = await chat("owner-a", a.workspaceId, "follow-up", deliver.id);
+  const followUp = await chat("owner-a", "follow-up", deliver.id);
   assert.equal((await eventually(() => chatRun(followUp, ownerA), ({ status }) => status === "completed")).status, "completed");
-  const legacy = await chat("owner-a", a.workspaceId, "continue legacy history", a.chat);
+  const legacy = await chat("owner-a", "continue legacy history", a.chat);
   assert.equal((await eventually(() => chatRun(legacy, ownerA), ({ status }) => status === "completed")).answer, "P5 synthetic reply");
-  await member("owner-a", a.workspaceId, "member-a", "member");
-  const slow = await chat("member-a", a.workspaceId, "slow test");
-  const stream = await http(`${api}/runs/${slow.runId}/events`, memberA);
+  const slow = await chat(ownerA.account, "slow test");
+  const stream = await http(`${api}/runs/${slow.runId}/events`, ownerA);
   const reader = stream.body.getReader();
   const decoder = new TextDecoder();
   let chunks = "";
   while (!chunks.includes("First authorised chunk")) {
     const { value, done } = await reader.read();
-    assert.equal(done, false, "Expected at least one authorized event before revocation");
+    assert.equal(done, false, "Expected at least one event before cancellation");
     chunks += decoder.decode(value, { stream: true });
   }
-  await member("owner-a", a.workspaceId, "member-a", "remove");
-  const following = await reader.read();
-  assert.equal(following.done, true, "SSE should close after membership revocation");
-  await http(`${api}/runs/${slow.runId}/events`, { ...memberA, expect: 404 });
+  await http(`${api}/runs/${slow.runId}/events`, { ...ownerB, expect: 404 });
+  await http(`${api}/runs/${slow.runId}/cancel`, { ...ownerB, data: {}, expect: 404 });
+  await http(`${api}/runs/${slow.runId}/cancel`, { ...ownerA, data: {} });
+  await reader.cancel();
   await eventually(() => chatRun(slow, ownerA), ({ status }) => status === "cancelled");
-  await http(`${api}/chats/${slow.id}`, { ...memberA, expect: 404 });
 
   const history = (options) => json(automations, options).then(({ runs }) => runs);
   for (const [run, options, content] of [[runA, ownerA, "old workspace a"], [runB, ownerB, "old workspace b"]]) {
@@ -393,36 +393,42 @@ try {
     const file = await http(`${api}/artifacts/${output.artifacts[0].id}/download`, options);
     assert.match(await file.text(), process.env.P5_CHAT_SANDBOX === "1" ? /Lines: 1/ : new RegExp(content));
   }
-  await eventually(() => history(ownerA).then((runs) => runs.find(({ id }) => id === revokedManual.id)),
-    (row) => row?.status === "cancelled");
   await eventually(() => history(ownerB).then((runs) => runs.find(({ task_id }) => task_id === scheduleId)),
     (row) => row?.source === "once" && row.status === "completed");
   const cron = await eventually(() => history(ownerB).then((runs) => runs.filter(({ task_id }) => task_id === cronId)),
     (runs) => runs.some(({ status }) => status === "completed"));
   assert.equal(cron.length, 1, "Concurrent Cron dispatch must enqueue a single occurrence");
   assert.equal(cron[0].source, "cron");
-  console.log("Worker chat continuation, SSE replay and revocation, artifacts, idempotent manual runs, one-time and Cron schedules passed");
-  await testToolApprovals({ http, json, chat, chatRun, eventually, member, ownerA, ownerB, memberA, dual, restart: async () => {
+  await http(`${automations}/tasks/${cronId}/pause`, { ...ownerB, data: {} });
+  console.log("Worker chat continuation, SSE replay and cancellation, artifacts, idempotent manual runs, one-time and Cron schedules passed");
+  const authenticateOperator = async () => {
+    const login = await http("/api/admin/auth/sign-in/email", { data: {
+      email: "ops@example.test", password: P5_TEST_ACCOUNT_PASSWORD,
+    } });
+    const cookie = login.headers.getSetCookie().find((value) => value.startsWith("workbench-admin.session_token="));
+    assert.ok(cookie);
+    sessions.set("ops", cookie.split(";")[0]);
+    await http("/api/admin/workspaces", { account: "ops" });
+  };
+  await evaluate("approvalRecovery", (onEvaluationRun) => testToolApprovals({
+    http, json, chat, chatRun, eventually, ownerA, ownerB, workspaceId: a.workspaceId, onEvaluationRun,
+    authenticateOperator, restart: async () => {
     worker.kill("SIGKILL");
     await once(worker, "exit");
     worker = startWorker();
-  } });
+  } }));
   if (process.env.P5_CHAT_SANDBOX === "1") {
     // Existing P5 scenarios exercise other behavior across many tool calls. A
     // test-only reviewer approves only calls present in that scenario's fixture.
     const reviewers = [];
     const stopReview = new AbortController();
-    async function fixtureChat(account, workspace, prompt, ...options) {
-      const run = await chat(account, workspace, prompt, ...options);
+    async function fixtureChat(account, prompt, ...options) {
+      const run = await chat(account, prompt, ...options);
       const { steps } = JSON.parse(prompt.slice("P5 sandbox fixture ".length));
       const review = async () => {
-        const owner = { account, workspace };
+        const owner = { account };
         while (!stopReview.signal.aborted) {
-          // A revocation scenario deliberately removes the requester's access.
-          const row = await chatRun(run, owner).catch((error) => {
-            if (/received 404/.test(error.message)) return null;
-            throw error;
-          });
+          const row = await chatRun(run, owner);
           if (!row || ["completed", "failed", "cancelled"].includes(row.status)) return;
           if (row.approval && !row.approvalDecision) {
             assert(steps.some((step) => step.name === row.approval.tool && isDeepStrictEqual(step.args, row.approval.args)));
@@ -438,7 +444,7 @@ try {
       return run;
     }
     try {
-      await testChatSandbox({ http, json, chat: fixtureChat, chatRun, eventually, ownerA, ownerB, member, startWorker,
+      await testChatSandbox({ http, json, chat: fixtureChat, chatRun, eventually, ownerA, ownerB, startWorker,
         restartWorker: async (signal = "SIGKILL") => {
           if (worker.exitCode === null && worker.signalCode === null) {
             worker.kill(signal);
@@ -452,24 +458,25 @@ try {
       for (const error of await Promise.all(reviewers)) if (error) throw error;
     }
   }
+  await authenticateOperator();
+  await testConfiguration({ http, json, chat, chatRun, eventually, a, b, ownerA, ownerB });
+  await testUsage({ http, json, chat, chatRun, eventually, a, b, ownerA, ownerB, scriptRun: runB.id });
+  await evaluate("resourceRecovery", (onEvaluationRun) => testResources({
+    http, json, chat, chatRun, eventually, a, b, ownerA, ownerB, startWorker, onEvaluationRun,
+  }));
+  await evaluate("operationsRecovery", (onEvaluationRun) => testOperations({ http, json, chat, chatRun, eventually,
+    a, b, ownerA, onEvaluationRun,
+  }));
+  await authenticateOperator();
+  await evaluate("notificationRecovery", (onEvaluationRun) => testNotifications({
+    http, json, chat, chatRun, eventually, a, ownerA, ownerB, onEvaluationRun, restartWorker: async () => {
+    worker.kill("SIGKILL");
+    await once(worker, "exit");
+    worker = startWorker();
+  } }));
 } finally {
   if (worker.exitCode === null && worker.signalCode === null) {
     worker.kill("SIGTERM");
     await once(worker, "exit");
   }
 }
-
-await member("owner-a", a.workspaceId, "admin-a", "admin");
-await member("owner-a", a.workspaceId, "member-a", "member");
-const transfer = async (user) => (await fetch(new URL(members, base), {
-  method: "POST", headers: { origin: base.origin, cookie: sessions.get("owner-a"), "Content-Type": "application/json",
-    "x-workbench-workspace": a.workspaceId },
-  body: JSON.stringify({ email: `${user}@example.test`, action: "transfer" }),
-})).status;
-const results = await Promise.all([transfer("admin-a"), transfer("member-a")]);
-assert.deepEqual(results.toSorted(), [200, 403]);
-const newOwner = (await json(members, ownerA)).filter(({ role }) => role === "owner");
-assert.equal(newOwner.length, 1);
-await member(newOwner[0].email.split("@")[0], a.workspaceId, "owner-a", "transfer");
-assert.equal((await json(members, ownerA)).find(({ role }) => role === "owner").email, "owner-a@example.test");
-console.log("Concurrent ownership transfer passed");
