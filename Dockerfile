@@ -4,7 +4,10 @@ WORKDIR /app
 COPY .npmrc package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
-FROM dependencies AS web
+FROM dependencies AS project-runtime
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+
+FROM project-runtime AS web
 COPY app ./app
 COPY src ./src
 COPY next.config.mjs ./
@@ -15,7 +18,7 @@ USER node
 EXPOSE 3000
 ENTRYPOINT ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "0.0.0.0"]
 
-FROM dependencies AS workbench-worker
+FROM project-runtime AS workbench-worker
 COPY src ./src
 COPY skills ./skills
 RUN install -d -o node -g node -m 0700 /app/.p1-data /app/.p1-artifacts

@@ -1,6 +1,7 @@
 import { database, databaseScope, transaction } from "../../database/client.js";
 import { checkedSkillVersion } from "../../capabilities/skills.js";
 import { RequestError, uuid } from "../request.js";
+import { getProject, initializeProjectChat } from "../projects/projects.js";
 
 export const activeStatuses = ["queued", "running"];
 
@@ -19,12 +20,16 @@ export async function recentChats(workspaceId, query) {
 
 export async function chatHistory(workspaceId, id) {
   const { rows: [chat] } = await database().query(`
-    SELECT s.id, s.title, s.updated_at AS "updatedAt",
+    SELECT s.id, s.title, s.updated_at AS "updatedAt", s.project_id AS "projectId",
       coalesce((
         SELECT jsonb_agg(jsonb_build_object(
           'id', r.id, 'model', r.model, 'prompt', r.prompt, 'answer', r.answer,
           'thinkingLevel', r.thinking_level, 'thinking', r.thinking, 'usage', r.usage,
           'seq', r.seq, 'status', r.status, 'error', r.error,
+          'sandboxState', CASE WHEN r.status = 'running' THEN (
+            SELECT e.payload->>'sandboxState' FROM p1_events e
+            WHERE e.run_id = r.id AND e.payload ? 'sandboxState' ORDER BY e.seq DESC LIMIT 1
+          ) END,
           'canCancel', coalesce(r.actor_id = workbench_scope.actor() OR (SELECT workbench_scope.actor_role()) IN ('owner', 'admin'), false),
           'artifacts', coalesce((
             SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'format', a.format, 'size', a.size) ORDER BY a.position)
@@ -38,14 +43,16 @@ export async function chatHistory(workspaceId, id) {
   return chat;
 }
 
-export async function createRun(workspaceId, { id, runId, model, locale, prompt, skillVersionId, thinkingLevel }) {
+export async function createRun(workspaceId, { id, runId, model, locale, prompt, skillVersionId, thinkingLevel, workspaceWrites = false, projectId = null }) {
   const title = Array.from(prompt.replace(/\s+/g, " ")).slice(0, 34).join("");
   return transaction(database(), async (client) => {
-    await client.query(`
-      INSERT INTO p1_sessions(id, workspace_id, title) VALUES ($1, $2, $3)
-      ON CONFLICT DO NOTHING`, [id, workspaceId, title]);
-    const session = await client.query("SELECT id FROM p1_sessions WHERE id = $1 AND workspace_id = $2 FOR UPDATE", [id, workspaceId]);
-    if (!session.rowCount) throw new RequestError("notFound", 404);
+    const project = projectId ? await getProject(client, workspaceId, projectId) : null;
+    const added = await client.query(`
+      INSERT INTO p1_sessions(id, workspace_id, title, project_id) VALUES ($1, $2, $3, $4)
+      ON CONFLICT DO NOTHING RETURNING id`, [id, workspaceId, title, projectId]);
+    const { rows: [session] } = await client.query("SELECT id, project_id FROM p1_sessions WHERE id = $1 AND workspace_id = $2 FOR UPDATE", [id, workspaceId]);
+    if (!session || (projectId && session.project_id !== projectId)) throw new RequestError("notFound", 404);
+    if (added.rowCount && project) await initializeProjectChat(client, project, id);
 
     const { rows: [existing] } = await client.query("SELECT session_id FROM p1_runs WHERE id = $1", [runId]);
     if (existing) {
@@ -57,10 +64,10 @@ export async function createRun(workspaceId, { id, runId, model, locale, prompt,
     if (active.rowCount) throw new RequestError("busy", 409);
     const skill = await checkedSkillVersion(client, workspaceId, skillVersionId);
     const inserted = await client.query(`
-      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id, workspace_id, actor_id, thinking_level)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id, workspace_id, actor_id, thinking_level, workspace_writes)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
       ON CONFLICT (id) DO NOTHING`,
-    [runId, id, model, locale, prompt, skill, workspaceId, databaseScope()?.userId ?? null, thinkingLevel ?? null]);
+    [runId, id, model, locale, prompt, skill, workspaceId, databaseScope()?.userId ?? null, thinkingLevel ?? null, workspaceWrites]);
     if (!inserted.rowCount) throw new RequestError("notFound", 404);
     await client.query("UPDATE p1_sessions SET updated_at = clock_timestamp() WHERE id = $1", [id]);
     return { id, runId };

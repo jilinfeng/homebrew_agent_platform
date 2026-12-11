@@ -1,8 +1,8 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { createMcpExtension } from "@earendil-works/pi-coding-agent";
 import { createMcpToolName, McpClient, StreamableHttpTransport } from "@earendil-works/pi-mcp";
 import { database } from "../database/client.js";
 import { RequestError } from "../workbench/request.js";
+import { decryptCredential, encryptCredential } from "./credentials.js";
 
 const serverName = "context7";
 const endpoint = "https://mcp.context7.com/mcp";
@@ -17,28 +17,7 @@ export function needsContext7(topic) {
     (documentationLookup.test(normalized) && softwareTopic.test(normalized));
 }
 
-function encryptionKey() {
-  const secret = process.env.P3_CREDENTIAL_SECRET;
-  if (!secret || secret.length < 32) throw new RequestError("credentialUnavailable", 503);
-  return createHash("sha256").update(secret).digest();
-}
-
-function encrypt(workspaceId, value) {
-  const nonce = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", encryptionKey(), nonce);
-  cipher.setAAD(Buffer.from(`context7:${workspaceId}`));
-  const data = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
-  return [nonce, cipher.getAuthTag(), data].map((part) => part.toString("base64url")).join(".");
-}
-
-function decrypt(workspaceId, value) {
-  if (!value) return null;
-  const [nonce, tag, data] = value.split(".").map((part) => Buffer.from(part, "base64url"));
-  const decipher = createDecipheriv("aes-256-gcm", encryptionKey(), nonce);
-  decipher.setAAD(Buffer.from(`context7:${workspaceId}`));
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8");
-}
+const binding = (workspaceId) => `context7:${workspaceId}`;
 
 async function getConnection(workspaceId) {
   const { rows: [row] } = await database().query("SELECT enabled, credential, revision FROM p3_context7 WHERE workspace_id = $1", [workspaceId]);
@@ -55,7 +34,7 @@ export async function configureContext7(workspaceId, input) {
   if (typeof enabled !== "boolean" || (credential != null && (
     typeof credential !== "string" || !/^[A-Za-z0-9._~-]{1,512}$/.test(credential)
   ))) throw new RequestError("invalidConnection", 400);
-  const encrypted = credential ? encrypt(workspaceId, credential) : null;
+  const encrypted = credential ? encryptCredential(binding(workspaceId), credential) : null;
   await database().query(`
     INSERT INTO p3_context7(workspace_id, enabled, credential) VALUES ($1, $2, $3)
     ON CONFLICT (workspace_id) DO UPDATE SET enabled = EXCLUDED.enabled, revision = gen_random_uuid(),
@@ -79,7 +58,7 @@ export async function checkContext7(workspaceId) {
   if (!connection.enabled) throw new RequestError("connectionDisabled", 409);
   const client = new McpClient({ name: "Agent Workbench", version: "1.0", requestTimeoutMs: 6500 });
   try {
-    await client.connect(transport(decrypt(workspaceId, connection.credential)));
+    await client.connect(transport(decryptCredential(binding(workspaceId), connection.credential)));
     const tools = await client.listTools();
     const available = context7Tools.filter((name) => tools.some((tool) => tool.name === name));
     if (available.length !== context7Tools.length) throw new Error("Incomplete tool list");
@@ -96,7 +75,7 @@ export async function context7Extension(workspaceId) {
   if (!connection.enabled) return {};
   let credential;
   try {
-    credential = decrypt(workspaceId, connection.credential);
+    credential = decryptCredential(binding(workspaceId), connection.credential);
   } catch {
     return {};
   }

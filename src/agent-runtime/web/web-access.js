@@ -46,8 +46,7 @@ async function publicUrl(value) {
   return target.href;
 }
 
-export async function fetchDeepSeekPage(url, signal) {
-  const key = process.env.DEEPSEEK_API_KEY?.trim();
+export async function fetchDeepSeekPage(url, signal, key = process.env.DEEPSEEK_API_KEY?.trim()) {
   if (!key) throw new Error("Missing DEEPSEEK_API_KEY");
   const target = await publicUrl(url);
   const timeout = AbortSignal.timeout(30000);
@@ -68,8 +67,49 @@ export async function fetchDeepSeekPage(url, signal) {
   }
   return {
     url: target,
-    title: typeof page.title === "string" ? page.title : target,
-    content: page.content.trim().slice(0, 30000),
+    title: typeof page.title === "string" ? page.title.replaceAll(key, "[redacted]") : target,
+    content: page.content.trim().replaceAll(key, "[redacted]").slice(0, 30000),
+  };
+}
+
+export function scopedDeepSeekWebExtension(key) {
+  return (pi) => {
+    pi.registerTool({
+      name: "web_search", label: "DeepSeek Search", description: "Search public pages and return sources.",
+      parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
+      async execute(_id, { query }, signal) {
+        const timeout = AbortSignal.timeout(30000);
+        const response = await fetch(`${config.deepseekBaseUrl}/v1/tools/search`, {
+          method: "POST", redirect: "error",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+          body: JSON.stringify({ query, count: 3 }),
+          signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error(`DeepSeek Search returned HTTP ${response.status}`);
+        }
+        const body = await response.json();
+        if (!Array.isArray(body?.results)) throw new Error("DeepSeek Search returned invalid results");
+        const results = [];
+        for (const entry of body.results.slice(0, 3)) {
+          if (typeof entry?.url !== "string" || entry.url.length > 4096 || entry.url.includes(key)) continue;
+          const target = URL.parse(entry.url);
+          if (!target || !["http:", "https:"].includes(target.protocol) || target.username || target.password) continue;
+          const text = (value, limit) => typeof value === "string" ? value.replaceAll(key, "[redacted]").slice(0, limit) : "";
+          results.push({ url: target.href, title: text(entry.title, 180), snippet: text(entry.summary ?? entry.snippet, 600) });
+        }
+        return { content: [{ type: "text", text: JSON.stringify(results) }], structuredContent: { queries: [{ query, results }] } };
+      },
+    });
+    pi.registerTool({
+      name: "fetch_content", label: "DeepSeek Fetch", description: "Read a public webpage as Markdown.",
+      parameters: Type.Object({ url: Type.String({ minLength: 1, maxLength: 4096 }) }, { additionalProperties: false }),
+      async execute(_id, { url }, signal) {
+        const page = await fetchDeepSeekPage(url, signal, key);
+        return { content: [{ type: "text", text: page.content }], structuredContent: { urls: [page] } };
+      },
+    });
   };
 }
 

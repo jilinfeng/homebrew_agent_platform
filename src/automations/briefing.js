@@ -2,7 +2,8 @@ import { readFile, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
-import { createWorker, modelProfile } from "../agent-runtime/pi-session.js";
+import { createWorker } from "../agent-runtime/pi-session.js";
+import { workspaceModel } from "../agent-runtime/model-credentials.js";
 import { fetchDeepSeekPage } from "../agent-runtime/web/web-access.js";
 import { liveWebTools, readWebSources, sourceURL, webSourcesMarkdown } from "../agent-runtime/web/live-web.js";
 import { checkRunTools } from "../capabilities/run-capabilities.js";
@@ -19,7 +20,8 @@ export async function dailyBriefingInstructions() {
 export async function draftBriefing(run, controller, capabilities = {
   tools: [], extensions: [], extensionTools: [], mcpNames: [], prompt: "",
 }) {
-  const web = await liveWebTools();
+  const { profile, searchKey } = await workspaceModel(run);
+  const web = liveWebTools(searchKey);
   if (!web.extensionTools.length) throw new BriefingError("webUnavailable");
   const skill = await dailyBriefingInstructions();
   const runDir = resolve(process.env.P1_DATA_DIR || ".p1-data", "briefing-work", run.workspace_id, run.id);
@@ -36,7 +38,7 @@ export async function draftBriefing(run, controller, capabilities = {
   try {
     const extensionTools = [...web.extensionTools, ...capabilities.extensionTools];
     const worker = await createWorker({
-      ...web, runDir, profile: modelProfile(run.model), smokeContext: false,
+      ...web, runDir, profile, smokeContext: false,
       workspaceSkill: capabilities.skill,
       tools: capabilities.tools,
       extensionFactories: [...web.extensionFactories, ...capabilities.extensions, (pi) => {
@@ -83,7 +85,7 @@ export async function draftBriefing(run, controller, capabilities = {
     controller.signal.throwIfAborted();
     if (searched.size && !fetched.size) {
       for (const url of [...searched].slice(0, 3)) {
-        const page = await fetchDeepSeekPage(url, controller.signal).catch(() => null);
+        const page = await fetchDeepSeekPage(url, controller.signal, searchKey).catch(() => null);
         controller.signal.throwIfAborted();
         if (!page) continue;
         fetched.set(url, { url, title: page.title.replace(/[\r\n]/g, " ").slice(0, 180) });

@@ -10,6 +10,7 @@ import os
 import pathlib
 import platform
 import re
+import select
 import shutil
 import shlex
 import signal
@@ -18,13 +19,18 @@ import subprocess
 import tempfile
 import time
 import uuid
+from staging import Staging, ID
 
 ROOT = pathlib.Path(__file__).resolve().parent
 DOCKER = shutil.which("docker")
 PROTOCOL = 2
 SCRIPT = "/opt/workbench/text-summary.mjs"
 PROBE = "/opt/workbench/verify.mjs"
+CHAT = "/opt/workbench/chat.mjs"
 TOKEN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json")
+CHAT_TOKEN = re.compile(r"([0-9a-f]{32})\.([0-9a-f]{32})\.json")
+CHAT_PROTOCOL = 1
+CHAT_MAX = 2 * 1024 * 1024
 BASE_ENV = {key: os.environ[key] for key in ("PATH", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if key in os.environ}
 BASE_ENV["P3_RUNNER_IMAGE"] = os.environ.get("P3_RUNNER_IMAGE", "agent-workbench-sandbox:p3")
 BASE_ENV["P3_SECCOMP"] = str(ROOT / "seccomp-x86_64.json")
@@ -38,20 +44,36 @@ def command(args, timeout=5):
     return subprocess.run(args, env=BASE_ENV, capture_output=True, text=True, timeout=timeout, check=False)
 
 
-def sandbox(input_dir, file, *args, baseline=False, outside="/dev/null", observe=None):
-    token = "p3-sandbox-" + uuid.uuid4().hex
+def launch_args(token, input_dir, file, args, runtime, baseline=False, outside="/dev/null", output=None, work=None):
     unit = token + ".service"
     compose = [DOCKER, "compose", "-p", token, "-f", str(ROOT / "compose.yaml")]
     env = {**BASE_ENV, "P3_RUN_INPUT": str(input_dir), "P3_RUN_OUTSIDE": str(outside)}
-    runtime = 5 if args == ("timeout",) else 12
+    if output:
+        env["P5_RUN_OUTPUT"] = str(output)
+        if work:
+            env["P5_RUN_WORK"] = str(work)
+        sandbox_args = ["--bind", "/run-work", "/work"] if work else ["--tmpfs", "/work"]
+        sandbox_args += ["--bind", "/run-output", "/output", "--", "/usr/local/bin/node", file]
+        service = "chat"
+    else:
+        sandbox_args = [file] if baseline else ["--", "/usr/local/bin/node", file]
+        service = "baseline" if baseline else "sandbox"
     cleanup = shlex.quote(f"exec {shlex.quote(DOCKER)} rm --force {token} >/dev/null")
     launch = [
         "systemd-run", "--user", "--wait", "--pipe", "--collect", f"--unit={unit}",
         f"--property=RuntimeMaxSec={runtime}s", "--property=TimeoutStopSec=3s",
         "--property=KillMode=control-group", f"--property=ExecStopPost=-/bin/sh -c {cleanup}",
-        *[f"--setenv={key}={env[key]}" for key in ("P3_RUNNER_IMAGE", "P3_SECCOMP", "P3_RUN_INPUT", "P3_RUN_OUTSIDE")],
-        *compose, "run", "--no-deps", "-T", "--name", token, "baseline" if baseline else "sandbox", file, *args,
+        *[f"--setenv={key}={value}" for key, value in env.items() if key.startswith(("P3_", "P5_"))],
+        *compose, "run", "--no-deps", "-T", "--name", token, service, *sandbox_args, *args,
     ]
+    return launch
+
+
+def sandbox(input_dir, file, *args, baseline=False, outside="/dev/null", observe=None):
+    token = "p3-sandbox-" + uuid.uuid4().hex
+    unit = token + ".service"
+    runtime = 5 if args == ("timeout",) else 12
+    launch = launch_args(token, input_dir, file, args, runtime, baseline, outside)
     with subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, env=BASE_ENV) as process:
         try:
@@ -135,13 +157,13 @@ def put(path, message):
         temporary.unlink(missing_ok=True)
 
 
-def read(path):
+def read(path, limit=420000):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 420000:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
             raise ValueError("Invalid request file")
-        return json.loads(stream.read(420001))
+        return json.loads(stream.read(limit + 1))
 
 
 def script_artifacts(stdout):
@@ -194,17 +216,251 @@ def expired(path, max_age=90000):
         return False
 
 
+def chat_name(run):
+    return "p5-chat-" + run
+
+
+def stop_chat(run, session):
+    name = chat_name(run)
+    command(["systemctl", "--user", "stop", name + ".service"], timeout=8)
+    command([DOCKER, "rm", "--force", name], timeout=8)
+    remaining = command([DOCKER, "ps", "-aq", "--filter", "name=^/" + name + "$"], timeout=5)
+    if remaining.returncode or remaining.stdout.strip():
+        raise RuntimeError("Could not confirm sandbox removal")
+    if session:
+        process, directory = session
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=2)
+        process.stdin.close()
+        process.stdout.close()
+        directory.cleanup()
+
+
+def chat_reply(process, request, seconds):
+    deadline = time.monotonic() + seconds
+    received = bytearray()
+    while time.monotonic() < deadline and request.exists():
+        if not select.select([process.stdout], [], [], .15)[0]:
+            continue
+        block = os.read(process.stdout.fileno(), 65536)
+        if not block:
+            break
+        received.extend(block)
+        if len(received) > CHAT_MAX:
+            break
+        if received.endswith(b"\n"):
+            result = json.loads(received)
+            if isinstance(result, dict):
+                return result
+            break
+    raise RuntimeError("Sandbox exchange did not complete")
+
+
+def work_location(payload):
+    project = payload.get("project")
+    if project is None:
+        return None
+    root = os.environ.get("P5_WORKSPACE_HOST_ROOT")
+    if not root or not pathlib.Path(root).is_absolute():
+        raise ValueError("Expected a host workspace volume")
+    tenant, workspace, session = (payload.get(key) for key in ("tenant", "workspace", "session"))
+    if not all(isinstance(value, str) and ID.fullmatch(value) for value in (tenant, workspace, project, session)):
+        raise ValueError("Invalid sandbox project identity")
+    directory = pathlib.Path(root) / "projects" / tenant / workspace / project
+    if payload.get("git") is True:
+        return directory / "worktrees" / session / "files"
+    return directory / "files"
+
+
+def handle_chat(run, request, response, sessions, closed, staging):
+    answer = {"status": "unavailable"}
+    operation = "request"
+    try:
+        try:
+            data = read(request, CHAT_MAX)
+        except FileNotFoundError:
+            return
+        if data["protocol"] != CHAT_PROTOCOL or not now() < data["expiresAt"] <= now() + 30000:
+            return
+        operation = data["operation"]
+        run_id = str(uuid.UUID(hex=run))
+        if operation == "cleanup":
+            payload = data["payload"]
+            if run in sessions:
+                return
+            stop_chat(run, None)
+            staging.discard(payload["tenant"], payload["workspace"], run_id)
+            answer = {"status": "cleaned"}
+            return
+        if operation == "close":
+            closed[run] = now()
+            stop_chat(run, sessions.get(run))
+            sessions.pop(run, None)
+            answer = {"status": "closed"}
+            return
+        if run in closed:
+            return
+        if operation == "start":
+            if run not in sessions:
+                payload = data["payload"]
+                output = staging.prepare(payload["tenant"], payload["workspace"], run_id)
+                work = work_location(payload)
+                directory = tempfile.TemporaryDirectory(prefix="p5-chat-input-")
+                try:
+                    launch = launch_args(chat_name(run), directory.name, CHAT, (), 190, output=output, work=work)
+                    process = subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                               stderr=subprocess.DEVNULL, env=BASE_ENV)
+                except BaseException:
+                    directory.cleanup()
+                    raise
+                sessions[run] = (process, directory)
+                if chat_reply(process, request, 10) != {"status": "ready"}:
+                    raise RuntimeError("Unexpected sandbox startup response")
+            answer = {"status": "ready"}
+            return
+        if operation not in ("read", "write", "edit", "bash", "import", "export") or run not in sessions:
+            return
+        process, _ = sessions[run]
+        payload = {**data["payload"], "operation": operation}
+        process.stdin.write(json.dumps(payload, separators=(",", ":")).encode() + b"\n")
+        process.stdin.flush()
+        answer = chat_reply(process, request, 11)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"chat-sandbox-error run={run} operation={operation}: {type(error).__name__}: {error}", flush=True)
+        closed[run] = now()
+        try:
+            stop_chat(run, sessions.get(run))
+            sessions.pop(run, None)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass
+    finally:
+        if request.exists():
+            put(response, answer)
+
+
+def dispatch_chat(spool, executor, jobs, sessions, closed, staging):
+    for run, job in list(jobs.items()):
+        if job.done():
+            job.result()
+            del jobs[run]
+    for run, stamp in list(closed.items()):
+        if now() - stamp > 240000 and run not in jobs and run not in sessions:
+            del closed[run]
+    for response in (spool / "chat-responses").iterdir():
+        if CHAT_TOKEN.fullmatch(response.name) and expired(response):
+            response.unlink(missing_ok=True)
+    for request in sorted((spool / "chat-requests").iterdir()):
+        if request.name.endswith(".tmp") and CHAT_TOKEN.fullmatch(request.name.removesuffix(".tmp")):
+            if expired(request):
+                request.unlink(missing_ok=True)
+            continue
+        token = CHAT_TOKEN.fullmatch(request.name)
+        if not token:
+            continue
+        response = spool / "chat-responses" / request.name
+        run = token[1]
+        if run in jobs or response.exists():
+            continue
+        if expired(request):
+            request.unlink(missing_ok=True)
+        elif len(jobs) < 4:
+            jobs[run] = executor.submit(handle_chat, run, request, response, sessions, closed, staging)
+    for run, (process, _) in list(sessions.items()):
+        if process.poll() is not None and run not in jobs and len(jobs) < 4:
+            try:
+                closed[run] = now()
+                stop_chat(run, sessions.get(run))
+                sessions.pop(run, None)
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                pass
+
+
+def verify_chat(staging):
+    run = uuid.uuid4().hex
+    tenant, workspace, run_id = (str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.UUID(hex=run)))
+    directory = tempfile.TemporaryDirectory(prefix="p5-chat-check-")
+    process = None
+    try:
+        output = staging.prepare(tenant, workspace, run_id)
+        launch = launch_args(chat_name(run), directory.name, CHAT, (), 35, output=output)
+        request = pathlib.Path(directory.name)
+        with tempfile.TemporaryFile() as diagnostics:
+            process = subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=diagnostics, env=BASE_ENV)
+            try:
+                if chat_reply(process, request, 10) != {"status": "ready"}:
+                    raise RuntimeError("Unexpected startup response")
+            except RuntimeError as error:
+                diagnostics.seek(0)
+                raise RuntimeError(f"Chat sandbox did not initialize: {diagnostics.read(1600).decode(errors='replace').strip()}") from error
+        settings = command([DOCKER, "inspect", "--format",
+                            "{{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}}", chat_name(run)])
+        if settings.returncode or settings.stdout.strip() != "none true":
+            raise RuntimeError("Chat sandbox network isolation is absent")
+        for op, expected in (
+            ({"operation": "write", "name": "probe.txt", "content": "old"}, {"status": "ok"}),
+            ({"operation": "edit", "name": "probe.txt", "oldText": "old", "newText": "new"}, {"status": "ok"}),
+            ({"operation": "read", "name": "probe.txt"}, {"status": "ok", "content": "new"}),
+        ):
+            process.stdin.write(json.dumps(op).encode() + b"\n")
+            process.stdin.flush()
+            if chat_reply(process, request, 8) != expected:
+                raise RuntimeError("Chat sandbox could not process a probe")
+        process.stdin.write(b'{"operation":"bash","command":"cat probe.txt && rm probe.txt"}\n')
+        process.stdin.flush()
+        result = chat_reply(process, request, 8)
+        if result.get("exitCode") != 0 or result.get("stdout", {}).get("text") != "new":
+            raise RuntimeError("Chat sandbox Bash probe failed")
+    finally:
+        if process:
+            stop_chat(run, (process, directory))
+        else:
+            directory.cleanup()
+        staging.discard(tenant, workspace, run_id)
+    print("chat-sandbox-ready network=none root=read-only read=ok write=ok edit=ok bash=ok", flush=True)
+
+
 def serve_locked(spool):
-    for name in ("requests", "responses"):
+    for name in ("requests", "responses", "chat-requests", "chat-responses"):
         (spool / name).mkdir(mode=0o700, exist_ok=True)
     ready = spool / "ready.json"
     ready.unlink(missing_ok=True)
     verify()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker:
+    chat_ready = False
+    staging = None
+    try:
+        root = pathlib.Path(os.environ.get("P5_ARTIFACT_STAGING_DIR", str(spool.parent / "sandbox-artifact-staging")))
+        staging = Staging(root)
+        verify_chat(staging)
+        chat_ready = True
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"chat-sandbox-unavailable: {error}", flush=True)
+    sessions, closed, jobs = {}, {}, {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker, \
+         concurrent.futures.ThreadPoolExecutor(max_workers=4) as chat_worker:
         job = None
+        heartbeat = 0
+        sweep = 0
         try:
             while True:
-                put(ready, {"protocol": PROTOCOL, "at": now()})
+                if now() >= heartbeat:
+                    put(ready, {"protocol": PROTOCOL, "chatProtocol": CHAT_PROTOCOL if chat_ready else None, "at": now()})
+                    heartbeat = now() + 350
+                if staging:
+                    dispatch_chat(spool, chat_worker, jobs, sessions, closed, staging)
+                    if now() >= sweep:
+                        for tenant, workspace, expired_run in staging.expired():
+                            if not ID.fullmatch(expired_run):
+                                continue
+                            token = uuid.UUID(expired_run).hex
+                            if token not in jobs and token not in sessions:
+                                try:
+                                    stop_chat(token, None)
+                                    staging.discard(tenant, workspace, expired_run)
+                                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                                    pass
+                        sweep = now() + 60000
                 if job is None or job.done():
                     if job is not None:
                         job.result()
@@ -223,9 +479,12 @@ def serve_locked(spool):
                             continue
                         job = worker.submit(handle, request, response)
                         break
-                time.sleep(.35)
+                time.sleep(.08)
         finally:
             ready.unlink(missing_ok=True)
+            chat_worker.shutdown(wait=True, cancel_futures=True)
+            for run, session in list(sessions.items()):
+                stop_chat(run, session)
 
 
 def serve(spool):

@@ -1,6 +1,6 @@
 import { cancelRun, chatHistory, importPreviewChat, recentChats } from "../../../../src/workbench/chat/chats.js";
 import { RequestError, uuid } from "../../../../src/workbench/request.js";
-import { listFiles, readWorkspaceFile, writeWorkspaceFile } from "../../../../src/workbench/workspaces/files.js";
+import { listFiles, readWorkspaceFile, saveWorkspaceFile } from "../../../../src/workbench/workspaces/files.js";
 import { artifactResponse, getArtifact } from "../../../../src/workbench/artifacts/artifacts.js";
 import { databaseScope } from "../../../../src/database/client.js";
 import { json, requestJson, streamEvents, workbenchHandler } from "../../../../src/workbench/http.js";
@@ -66,7 +66,7 @@ export const POST = workbenchHandler(async (request, workspaceId, { parts }) => 
   }
   if (resource === "files" && parts.length === 1) {
     const input = await requestJson(request, 430000);
-    await writeWorkspaceFile(workspaceId, input?.name, input?.content);
+    await saveWorkspaceFile(workspaceId, input?.name, input?.content);
     return json({ ok: true });
   }
   throw new RequestError("notFound", 404);

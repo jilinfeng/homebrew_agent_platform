@@ -24,7 +24,7 @@ function digest(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function stageArtifact(staged, { name, content }, id) {
+export function stageArtifact(staged, { name, content }, id, key = name) {
   const format = typeof name === "string" && namePattern.exec(name)?.[1].toLowerCase();
   if (!format) throw new Error("Use a simple file name ending in .html, .csv, .md, .txt or .json.");
   if (typeof content !== "string" || !content.length || content.includes("\0")) {
@@ -34,12 +34,12 @@ export function stageArtifact(staged, { name, content }, id) {
   if (bytes.length > maxBytes || bytes.toString("utf8") !== content) {
     throw new Error("Use nonempty UTF-8 text up to 256 KiB per file.");
   }
-  const existing = staged.get(name);
+  const existing = staged.get(key);
   if (!existing && staged.size >= maxFiles) throw new Error("Deliver up to eight files per run.");
   if (format === "html") checkStaticHTML(content);
   if (format === "csv") checkCSV(content);
   if (format === "json") JSON.parse(content);
-  staged.set(name, { id: existing?.id ?? id ?? randomUUID(), name, format, size: bytes.length, sha256: digest(bytes), bytes });
+  staged.set(key, { id: existing?.id ?? id ?? randomUUID(), name, format, size: bytes.length, sha256: digest(bytes), bytes });
 }
 
 export function artifactTool(staged, signal) {
@@ -115,10 +115,11 @@ export function clearInterruptedArtifacts(run) {
 
 export async function getArtifact(workspaceId, id) {
   const { rows: [artifact] } = await database().query(`
-    SELECT a.id, a.workspace_id, a.run_id, a.automation_run_id, a.name, a.format, a.size, a.sha256
+    SELECT a.id, a.workspace_id, a.run_id, a.automation_run_id, a.name, a.format, a.size, a.sha256, s.project_id
     FROM artifacts a
     LEFT JOIN p1_runs c ON c.id = a.run_id
     LEFT JOIN p2_runs t ON t.id = a.automation_run_id
+    LEFT JOIN p1_sessions s ON s.id = a.session_id AND s.workspace_id = a.workspace_id
     WHERE a.id = $1 AND a.workspace_id = $2 AND coalesce(c.status, t.status) = 'completed'
   `, [id, workspaceId]);
   if (!artifact) throw new RequestError("notFound", 404);

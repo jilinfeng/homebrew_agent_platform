@@ -4,6 +4,7 @@ import { createAuth } from "../workbench/auth.js";
 import { database, transaction } from "./client.js";
 import { migrateLegacyReports } from "../automations/reports.js";
 import { migrateAutomationQueue } from "../automations/queue.js";
+import { importModelCredential } from "../agent-runtime/model-credentials.js";
 
 // Keep the stored IDs and execution order independent of the SQL file paths.
 const migrations = [
@@ -91,6 +92,12 @@ try {
       if (!applied.has("chat-thinking.sql")) {
         await applyMigration(client, "chat-thinking.sql", "./migrations/chat-thinking.sql");
       }
+      if (!applied.has("chat-sandbox.sql")) {
+        await applyMigration(client, "chat-sandbox.sql", "./migrations/chat-sandbox.sql");
+      }
+      if (!applied.has("project-delivery.sql")) {
+        await applyMigration(client, "project-delivery.sql", "./migrations/project-delivery.sql");
+      }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`
         GRANT USAGE ON SCHEMA pgboss TO workbench_web, workbench_worker;
@@ -103,6 +110,12 @@ try {
       // End this dedicated connection to release the migration lock on both success and failure.
       client.release(true);
     }
+  } else if (process.argv[2] === "import-model-credential") {
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    const credential = Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
+    await importModelCredential(pool, process.argv[3], process.argv[4], credential);
+    console.log("Workspace model credential imported");
   } else if (process.argv[2] === "create-account") {
     const email = process.argv[3];
     if (!email) throw new Error("Pass the account email and provide the password on stdin");
@@ -114,7 +127,7 @@ try {
     });
     console.log("Account created");
   } else {
-    throw new Error("Use migrate, configure-roles or create-account");
+    throw new Error("Use migrate, configure-roles, create-account or import-model-credential");
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Workbench database setup failed");

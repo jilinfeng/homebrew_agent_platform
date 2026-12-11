@@ -18,7 +18,7 @@ test("workspace tools share the same file boundary as downloads", async (t) => {
 
   const workspace = randomUUID();
   const other = randomUUID();
-  const [list, read, write] = workspaceTools(workspace);
+  const [list, read, write] = workspaceTools(workspace, writeWorkspaceFile);
   assert.deepEqual([list.name, read.name, write.name], [
     "list_workspace_files", "read_workspace_file", "write_workspace_file",
   ]);

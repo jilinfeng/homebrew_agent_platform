@@ -10,6 +10,7 @@ import { cronOccurrence, crossedCronMinute } from "../src/automations/cron.js";
 import { commitArtifacts } from "../src/workbench/artifacts/artifacts.js";
 import { briefingArtifact, preparedAutomationArtifacts, reportDigest, stageAutomationArtifacts } from "../src/automations/reports.js";
 import { runCapabilities } from "../src/capabilities/run-capabilities.js";
+import { encryptCredential } from "../src/capabilities/credentials.js";
 
 test("a daily schedule at 09:00 Shanghai resolves to 01:00 UTC", () => {
   const [next] = automationBoss().previewSchedule("0 9 * * *", {
@@ -71,6 +72,7 @@ test("a briefing recovers a source from its search when the model's selected pag
     DEEPSEEK_API_KEY: "mock-briefing-key",
     QWEN_BASE_URL: "http://briefing-model.test/v1",
     QWEN_API_KEY: "mock-model-key",
+    P3_CREDENTIAL_SECRET: "test-fixture-encryption-secret-only",
   };
   const saved = new Map([...Object.keys(environment), "PI_CODING_AGENT_DIR"].map((name) => [name, process.env[name]]));
   Object.assign(process.env, environment);
@@ -85,9 +87,12 @@ test("a briefing recovers a source from its search when the model's selected pag
   const good = "https://93.184.215.14/reference";
   const missing = "https://93.184.215.14/missing";
   const fetched = [];
+  const run = { id: randomUUID(), workspace_id: randomUUID(), model: "qwen", topic: "查 React 官方文档" };
   let turn = 0;
   t.mock.method(database(), "query", async (sql) => ({
-    rows: sql.includes("p3_context7") ? [{ enabled: true, credential: null, revision: "initial" }] : [],
+    rows: sql.includes("p3_context7") ? [{ enabled: true, credential: null, revision: "initial" }] :
+      sql.includes("p5_model_credentials") ? Object.entries({ qwen: "scoped-model-key", deepseek: "scoped-search-key" }).map(([model, key]) =>
+        ({ model, ciphertext: encryptCredential(`model:${run.workspace_id}:${model}`, key) })) : [],
   }));
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -100,15 +105,18 @@ test("a briefing recovers a source from its search when the model's selected pag
       return Response.json({ jsonrpc: "2.0", id: body.id, result });
     }
     if (url.pathname === "/v1/tools/search") {
+      assert.equal(init.headers.Authorization, "Bearer scoped-search-key");
       return Response.json({ results: [{ title: "Reference", url: good, summary: "Matched source" }] });
     }
     if (url.pathname === "/v1/tools/fetch") {
+      assert.equal(init.headers.Authorization, "Bearer scoped-search-key");
       fetched.push(body.url);
       if (body.url === missing) return Response.json({ error: "missing" }, { status: 404 });
       assert.equal(body.url, good);
       return Response.json({ title: "Reference", content: "# Verified material" });
     }
     assert.equal(url.origin, "http://briefing-model.test");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer scoped-model-key");
     turn++;
     if (turn === 1) {
       assert(body.tools.some(({ function: tool }) => tool.name === "tool_search"));
@@ -138,7 +146,6 @@ test("a briefing recovers a source from its search when the model's selected pag
   });
 
   const { draftBriefing } = await import("../src/automations/briefing.js");
-  const run = { id: randomUUID(), workspace_id: randomUUID(), model: "qwen", topic: "查 React 官方文档" };
   const capabilities = await runCapabilities(run.workspace_id, run.topic);
   const report = await draftBriefing(run, new AbortController(), capabilities);
   assert.deepEqual(fetched, [missing, good]);
