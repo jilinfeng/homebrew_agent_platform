@@ -25,10 +25,19 @@ export function ToolApprovalHistory({ records, locale }) {
     failed: zh ? "执行失败" : "Failed",
     disabled: zh ? "工具已停用" : "Tool disabled",
   };
-  return records.map(({ id, outcome, tool, target }) => <details key={id} className="tool-approval tool-approval-history">
-    <summary>{approvalAction(tool, zh)} · {labels[outcome] ?? outcome}</summary>
-    {target && <pre>{target}</pre>}
-  </details>);
+  const automatic = records.filter(({ outcome }) => outcome === "autoApproved");
+  return <>
+    {records.filter(({ outcome }) => outcome !== "autoApproved").map(({ id, outcome, tool, target }) => (
+      <details key={id} className="tool-approval tool-approval-history">
+        <summary>{approvalAction(tool, zh)} · {labels[outcome] ?? outcome}</summary>
+        {target && <pre>{target}</pre>}
+      </details>
+    ))}
+    {automatic.length > 0 && <details className="tool-approval tool-approval-history">
+      <summary>{zh ? `已自动批准 ${automatic.length} 项操作` : `Automatically approved (${automatic.length})`}</summary>
+      <ul>{automatic.map(({ id, tool, target }) => <li key={id}>{approvalAction(tool, zh)} {target && <code>{target}</code>}</li>)}</ul>
+    </details>}
+  </>;
 }
 
 export function ToolApproval({ approval, decision, locale, workspaceName, decide }) {

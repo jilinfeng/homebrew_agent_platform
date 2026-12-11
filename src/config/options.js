@@ -1,3 +1,3 @@
 export const capabilities = ["skills", "context7", "web", "feishu"];
-export const toolFloor = { bash: 1, write: 0, edit: 0, save_workspace_file: 1, write_workspace_file: 1 };
+export const controlledTools = ["bash", "write", "edit", "save_workspace_file", "write_workspace_file"];
 export const connectionKinds = ["qwen", "deepseek", "glm", "context7", "feishu"];

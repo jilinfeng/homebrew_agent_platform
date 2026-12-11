@@ -1,6 +1,6 @@
 import { RequestError, uuid } from "../request.js";
 import { directoryParts } from "./files.js";
-import { getArtifact } from "../artifacts/artifacts.js";
+import { artifactInputPath, getArtifact } from "../artifacts/artifacts.js";
 
 export function executionOptions({ workDir = "", artifactIds = [] } = {}) {
   directoryParts(workDir);
@@ -16,7 +16,7 @@ export async function executionArtifacts(workspaceId, projectId, ids, client) {
   for (const id of ids) {
     const file = await getArtifact(workspaceId, id, client);
     if (file.project_id && file.project_id !== projectId) throw new RequestError("notFound", 404);
-    files.push({ ...file, path: `/tmp/artifact-inputs/${file.id}/${file.name}` });
+    files.push({ ...file, path: artifactInputPath(file) });
   }
   return files;
 }

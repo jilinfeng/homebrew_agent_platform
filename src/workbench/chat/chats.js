@@ -6,6 +6,7 @@ import { checkedSkillVersion } from "../../capabilities/skills.js";
 import { RequestError } from "../request.js";
 import { checkProjectDirectory, getProject, initializeProjectChat } from "../projects/projects.js";
 import { executionArtifacts, executionOptions } from "../projects/execution.js";
+import { approvalModes, defaultApprovalMode } from "./approval-modes.js";
 
 export const activeStatuses = ["queued", "running"];
 
@@ -31,7 +32,7 @@ export async function chatHistory(workspaceId, id) {
       coalesce((
         SELECT jsonb_agg(jsonb_build_object(
           'id', r.id, 'model', r.model, 'prompt', r.prompt, 'answer', r.answer,
-          'thinkingLevel', r.thinking_level, 'thinking', r.thinking, 'usage', r.usage,
+          'thinkingLevel', r.thinking_level, 'thinking', r.thinking, 'usage', r.usage, 'approvalMode', r.approval_mode,
           'workDir', r.work_dir,
           'inputs', coalesce((
             SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'sha256', a.sha256) ORDER BY i.position)
@@ -45,15 +46,16 @@ export async function chatHistory(workspaceId, id) {
             WHEN r.approval_decision='approve' OR r.approval_resume IS NOT NULL THEN 'resuming'
             WHEN r.approval IS NOT NULL AND r.approval_decision IS NULL THEN 'waitingApproval' END END,
           'approvalRecords', coalesce((
-            SELECT jsonb_agg(jsonb_build_object(
+            SELECT jsonb_agg(coalesce(outcome.payload->'automaticApproval', jsonb_build_object(
               'id', outcome.payload->>'approvalId', 'outcome', outcome.payload->>'approvalOutcome',
               'tool', proposal.payload->'approval'->>'tool',
               'target', coalesce(proposal.payload #>> '{approval,args,name}', proposal.payload #>> '{approval,args,command}')
-            ) ORDER BY outcome.seq)
+            )) ORDER BY outcome.seq)
             FROM p1_events outcome
-            JOIN p1_events proposal ON proposal.run_id = outcome.run_id AND proposal.seq < outcome.seq
+            LEFT JOIN p1_events proposal ON proposal.run_id = outcome.run_id AND proposal.seq < outcome.seq
               AND proposal.payload #>> '{approval,id}' = outcome.payload->>'approvalId'
-            WHERE outcome.run_id = r.id AND outcome.payload ? 'approvalOutcome'
+            WHERE outcome.run_id = r.id AND (outcome.payload ? 'automaticApproval'
+              OR (outcome.payload ? 'approvalOutcome' AND proposal.seq IS NOT NULL))
           ), '[]'::jsonb),
           'seq', r.seq, 'status', r.status, 'error', r.error,
           'sandboxState', CASE WHEN r.status = 'running' THEN (
@@ -75,7 +77,8 @@ export async function chatHistory(workspaceId, id) {
 }
 
 export async function createRun(workspaceId, { id, runId, model, locale, prompt, skillVersionId, thinkingLevel,
-  projectId = null, workDir, artifactIds }) {
+  projectId = null, workDir, artifactIds, approvalMode = defaultApprovalMode }) {
+  if (!approvalModes.includes(approvalMode)) throw new RequestError("invalidApprovalMode", 400);
   const title = Array.from(prompt.replace(/\s+/g, " ")).slice(0, 34).join("");
   const options = executionOptions({ workDir, artifactIds });
   return transaction(database(), async (client) => {
@@ -110,10 +113,10 @@ export async function createRun(workspaceId, { id, runId, model, locale, prompt,
     }
     await checkProjectDirectory(boundProject, id, options.workDir);
     const inserted = await client.query(`
-      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id, workspace_id, thinking_level, work_dir, input_artifacts)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id, workspace_id, thinking_level, work_dir, input_artifacts, approval_mode)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       ON CONFLICT (id) DO NOTHING`,
-    [runId, id, model, locale, prompt, skill, workspaceId, thinkingLevel ?? null, options.workDir, options.artifactIds]);
+    [runId, id, model, locale, prompt, skill, workspaceId, thinkingLevel ?? null, options.workDir, options.artifactIds, approvalMode]);
     if (!inserted.rowCount) throw new RequestError("notFound", 404);
     await client.query("UPDATE p1_sessions SET updated_at = clock_timestamp() WHERE id = $1", [id]);
     return { id, runId };

@@ -8,7 +8,7 @@ import { automationCopy } from "./automation-copy.js";
 import { capabilityCopy } from "./capability-copy.js";
 import { translations } from "./i18n.js";
 import { SkillOptions } from "./capabilities.jsx";
-import { DirectoryTree, executionCopy, InputVersions } from "./project-files-drawer.jsx";
+import { AddArtifact, AttachedArtifacts, DirectoryTree, executionCopy } from "./project-files-drawer.jsx";
 
 const endpoint = "/api/automations";
 
@@ -21,6 +21,8 @@ function timeLabel(value, locale, timeZone) {
 function TaskExecution({ projects, locale, api, value, onChange, busy }) {
   const copy = executionCopy[locale];
   const [choosing, setChoosing] = useState(false);
+  const attachments = { api, locale, project: value.projectId, value: value.inputs, disabled: busy,
+    onChange: (inputs) => onChange({ ...value, inputs }) };
   return <div className="automation-wide task-execution">
     <label>{locale === "en" ? "Project" : "项目"}<select value={value.projectId ?? ""}
       disabled={busy} onChange={(event) => {
@@ -34,8 +36,10 @@ function TaskExecution({ projects, locale, api, value, onChange, busy }) {
       onClick={() => setChoosing(!choosing)}>{copy.directory} · {value.workDir || copy.root}</button>}
     {value.projectId && choosing && <DirectoryTree key={value.projectId} api={api} copy={copy} project={value.projectId} root=""
       onChoose={(workDir) => { onChange({ ...value, workDir }); setChoosing(false); }} />}
-    <InputVersions api={api} locale={locale} project={value.projectId} value={value.inputs} disabled={busy}
-      onChange={(inputs) => onChange({ ...value, inputs })} />
+    <div className="task-attachments">
+      <AddArtifact {...attachments} />
+      <AttachedArtifacts {...attachments} />
+    </div>
   </div>;
 }
 
