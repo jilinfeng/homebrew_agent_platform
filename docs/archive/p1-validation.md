@@ -28,4 +28,4 @@
 | x86 Web 镜像 ID | `sha256:317015b57e972a80badd16fd0895977b36ddfc1b23d44eb23e3dc6a09b510c4c` |
 | x86 Worker 镜像 ID | `sha256:a800cb398fb0a57b91ee2c40fa364a8af3f5e28d01d3e278450b946364a4d722` |
 
-验收程序通过私有管道将模型凭据注入测试 Worker 进程。服务端 HTTP 证据仅记录官方端点、路径和响应状态。按 [P1 启动手册](p1-workbench.md) 可重新建立独立验收环境。
+验收程序通过私有管道将模型凭据注入测试 Worker 进程。服务端 HTTP 证据仅记录官方端点、路径和响应状态。按 [P1 启动手册](../working/p1-workbench.md) 可重新建立独立验收环境。
