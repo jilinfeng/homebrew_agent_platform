@@ -4,7 +4,7 @@ import { link, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { listFiles, readWorkspaceFile, workspaceTools, writeWorkspaceFile } from "../src/workbench/files.js";
+import { listFiles, readWorkspaceFile, workspaceTools, writeWorkspaceFile } from "../src/workbench/workspaces/files.js";
 
 test("workspace tools share the same file boundary as downloads", async (t) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "agent-workbench-files-")));

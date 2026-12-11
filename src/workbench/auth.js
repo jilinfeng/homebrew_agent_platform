@@ -1,5 +1,5 @@
 import { betterAuth } from "better-auth";
-import { rawDatabase } from "./database.js";
+import { rawDatabase } from "../database/client.js";
 
 let instance;
 

@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { open, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";
-import { commitArtifacts, readArtifact, stageArtifact } from "../workbench/artifacts.js";
-import { database, transaction } from "../workbench/database.js";
-import { RequestError, uuid } from "../workbench/chats.js";
-import { fileDirectory } from "../workbench/files.js";
+import { commitArtifacts, readArtifact, stageArtifact } from "../workbench/artifacts/artifacts.js";
+import { database, transaction } from "../database/client.js";
+import { RequestError, uuid } from "../workbench/request.js";
+import { fileDirectory } from "../workbench/workspaces/files.js";
 
 export function reportDigest(markdown) {
   return createHash("sha256").update(markdown).digest("hex");

@@ -3,8 +3,8 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { createWorker, modelProfile } from "../agent-runtime/pi-session.js";
-import { fetchDeepSeekPage } from "../agent-runtime/web-access.js";
-import { liveWebTools, readWebSources, sourceURL, webSourcesMarkdown } from "../agent-runtime/live-web.js";
+import { fetchDeepSeekPage } from "../agent-runtime/web/web-access.js";
+import { liveWebTools, readWebSources, sourceURL, webSourcesMarkdown } from "../agent-runtime/web/live-web.js";
 import { checkRunTools } from "../capabilities/run-capabilities.js";
 
 export class BriefingError extends Error {}

@@ -1,4 +1,4 @@
-import { RequestError, uuid } from "../../../../src/workbench/chats.js";
+import { RequestError, uuid } from "../../../../src/workbench/request.js";
 import { json, requestJson, requireManager, workbenchHandler } from "../../../../src/workbench/http.js";
 import { downloadReport } from "../../../../src/automations/reports.js";
 import {

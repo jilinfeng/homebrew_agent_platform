@@ -1,5 +1,5 @@
-import { database } from "../workbench/database.js";
-import { RequestError } from "../workbench/chats.js";
+import { database } from "../database/client.js";
+import { RequestError } from "../workbench/request.js";
 import { matchesPhrase } from "./skills.js";
 
 const columns = 'id, kind, title, content, updated_at AS "updatedAt"';

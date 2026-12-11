@@ -4,8 +4,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { runModelSmoke, runWebSmoke } from "../src/agent-runtime/smoke.js";
-import { loadDeepSeekWebExtension } from "../src/agent-runtime/web-access.js";
+import { runModelSmoke, runWebSmoke } from "../scripts/smoke.mjs";
+import { loadDeepSeekWebExtension } from "../src/agent-runtime/web/web-access.js";
 import { createWorker, modelProfile } from "../src/agent-runtime/pi-session.js";
 import { collectTurnUsage } from "../src/agent-runtime/turn-usage.js";
 

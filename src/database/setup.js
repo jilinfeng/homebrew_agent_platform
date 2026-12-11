@@ -1,19 +1,19 @@
 import { getMigrations } from "better-auth/db/migration";
 import { readFile } from "node:fs/promises";
-import { createAuth } from "./auth.js";
-import { database, transaction } from "./database.js";
+import { createAuth } from "../workbench/auth.js";
+import { database, transaction } from "./client.js";
 import { migrateLegacyReports } from "../automations/reports.js";
 import { migrateAutomationQueue } from "../automations/queue.js";
 
-// Keep the migration IDs already recorded in deployed databases.
+// Keep the stored IDs and execution order independent of the SQL file paths.
 const migrations = [
-  ["schema.sql", "./schema.sql"],
-  ["preview.sql", "./preview.sql"],
-  ["../p2/schema.sql", "../automations/schema.sql"],
-  ["../p2/cron-cursor.sql", "../automations/cron-cursor.sql"],
-  ["../p3/schema.sql", "../capabilities/schema.sql"],
-  ["artifacts.sql", "./artifacts.sql"],
-  ["automation-artifacts.sql", "./automation-artifacts.sql"],
+  ["schema.sql", "./migrations/workbench.sql"],
+  ["preview.sql", "./migrations/chat-preview.sql"],
+  ["../p2/schema.sql", "./migrations/automations.sql"],
+  ["../p2/cron-cursor.sql", "./migrations/cron-cursor.sql"],
+  ["../p3/schema.sql", "./migrations/capabilities.sql"],
+  ["artifacts.sql", "./migrations/artifacts.sql"],
+  ["automation-artifacts.sql", "./migrations/automation-artifacts.sql"],
 ];
 const scopeMigrationVersion = "../p5/schema.sql";
 
@@ -86,10 +86,10 @@ try {
       await migrateLegacyReports(client);
       await migrateAutomationQueue();
       if (!applied.has(scopeMigrationVersion)) {
-        await applyMigration(client, scopeMigrationVersion, "./workspace-isolation.sql");
+        await applyMigration(client, scopeMigrationVersion, "./migrations/workspace-isolation.sql");
       }
       if (!applied.has("chat-thinking.sql")) {
-        await applyMigration(client, "chat-thinking.sql", "./chat-thinking.sql");
+        await applyMigration(client, "chat-thinking.sql", "./migrations/chat-thinking.sql");
       }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`

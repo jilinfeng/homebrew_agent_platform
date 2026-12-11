@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { database, databaseScope, transaction, withDatabaseScope } from "../workbench/database.js";
-import { models, RequestError, uuid } from "../workbench/chats.js";
+import { database, databaseScope, transaction, withDatabaseScope } from "../database/client.js";
+import { models } from "../agent-runtime/model-options.js";
+import { RequestError, uuid } from "../workbench/request.js";
 import { automationQueue, queueConnection, runQueue, triggerQueue } from "./queue.js";
 import { checkedSkillVersion } from "../capabilities/skills.js";
 import { scriptSettings, validateScriptRequest } from "../capabilities/scripts.js";

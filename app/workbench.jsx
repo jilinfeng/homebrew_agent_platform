@@ -15,7 +15,7 @@ import { automationCopy } from "./automation-copy.js";
 import { clientUUID } from "./client-uuid.js";
 import MembersDialog, { memberCopy } from "./members.jsx";
 import { ArtifactCards, ArtifactDialog } from "./artifacts.jsx";
-import { defaultThinkingLevels, thinkingLevels } from "../src/agent-runtime/thinking.js";
+import { defaultThinkingLevels, thinkingLevels } from "../src/agent-runtime/model-options.js";
 
 const localeKey = "agent-workbench:locale";
 const previewKey = "home-agent-workbench:v1";

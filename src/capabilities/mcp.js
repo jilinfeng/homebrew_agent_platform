@@ -1,8 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { createMcpExtension } from "@earendil-works/pi-coding-agent";
 import { createMcpToolName, McpClient, StreamableHttpTransport } from "@earendil-works/pi-mcp";
-import { database } from "../workbench/database.js";
-import { RequestError } from "../workbench/chats.js";
+import { database } from "../database/client.js";
+import { RequestError } from "../workbench/request.js";
 
 const serverName = "context7";
 const endpoint = "https://mcp.context7.com/mcp";
