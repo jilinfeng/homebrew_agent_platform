@@ -16,6 +16,7 @@ import { clientUUID } from "./client-uuid.js";
 import MembersDialog, { memberCopy } from "./members.jsx";
 import { ArtifactCards, ArtifactDialog } from "./artifacts.jsx";
 import { defaultThinkingLevels, thinkingLevels } from "../src/agent-runtime/model-options.js";
+import Projects, { projectCopy } from "./projects.jsx";
 
 const localeKey = "agent-workbench:locale";
 const previewKey = "home-agent-workbench:v1";
@@ -36,7 +37,7 @@ function recentTime(value, locale, copy) {
   return new Intl.DateTimeFormat(locale, { month: "numeric", day: "numeric" }).format(date);
 }
 
-function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, onAutomation, automation, onCapabilities, capabilities, importPreview, importing, locale, copy, workspaces, workspace, onWorkspace, onMembers }) {
+function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, onAutomation, automation, onCapabilities, capabilities, importPreview, importing, locale, copy, workspaces, workspace, onWorkspace, onMembers, onProjects, projects }) {
   return (
     <>
       {open && <button className="nav-backdrop" aria-label={copy.closeNavigation} onClick={onClose} />}
@@ -62,6 +63,9 @@ function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, on
             </option>)}
           </select>
           {onMembers && <button type="button" className="feature-link" onClick={onMembers}>{memberCopy[locale].title}</button>}
+          {onProjects && <button type="button" className="feature-link" aria-current={projects ? "page" : undefined} onClick={onProjects}>
+            <FolderOpen size={17} strokeWidth={1.7} /><span>{projectCopy[locale].title}</span>
+          </button>}
           <button type="button" className="feature-link automation-entry" aria-current={automation ? "page" : undefined} onClick={onAutomation}>
             <CalendarDays size={17} strokeWidth={1.7} /><span>{copy.links[0]}</span>
           </button>
@@ -137,7 +141,7 @@ function SearchDialog({ onClose, onSelect, locale, copy, api }) {
   );
 }
 
-function Composer({ draft, inputRef, generating, canStop, busy, model, models, onModel, thinkingLevel, onThinkingLevel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy }) {
+function Composer({ draft, inputRef, generating, canStop, busy, model, models, onModel, thinkingLevel, onThinkingLevel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy, chatSandbox, workspaceWrites, onWorkspaceWrites }) {
   return (
     <form className="composer" onSubmit={onSend}>
       <textarea
@@ -151,6 +155,11 @@ function Composer({ draft, inputRef, generating, canStop, busy, model, models, o
           }
         }}
       />
+      {chatSandbox && <label className="workspace-write-option">
+        <input type="checkbox" checked={workspaceWrites} disabled={busy}
+          onChange={(event) => onWorkspaceWrites(event.target.checked)} />
+        {copy.workspaceWrites}
+      </label>}
       <div className="composer-tools">
         <div className="composer-options">
           <label className="model-chip">
@@ -370,7 +379,7 @@ function TurnUsage({ usage, locale, copy }) {
   );
 }
 
-export default function Workbench({ configuredModels = [] }) {
+export default function Workbench({ configuredModels = [], chatSandbox = false }) {
   const configured = [...new Set(configuredModels)].flatMap((id) => modelLabels.filter(([name]) => id === name));
   const models = configured.length ? configured : modelLabels;
   const defaultModel = configured.at(0)?.[0] ?? "qwen";
@@ -391,12 +400,15 @@ export default function Workbench({ configuredModels = [] }) {
   const [model, setModel] = useState(defaultModel);
   const [thinkingByModel, setThinkingByModel] = useState(defaultThinkingLevels);
   const [draft, setDraft] = useState("");
+  const [workspaceWrites, setWorkspaceWrites] = useState(false);
   const [sending, setSending] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [automationOpen, setAutomationOpen] = useState(false);
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false);
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [newProject, setNewProject] = useState(null);
   const [capabilities, setCapabilities] = useState(null);
   const [skillVersionId, setSkillVersionId] = useState("");
   const [artifactId, setArtifactId] = useState(null);
@@ -557,7 +569,8 @@ export default function Workbench({ configuredModels = [] }) {
           runs: chat.runs.map((run) => run.id === id && seq > run.seq
             ? { ...run, seq, answer: run.answer + (event.delta ?? ""),
               thinking: (run.thinking ?? "") + (event.thinkingDelta ?? ""), status: event.status || run.status,
-              error: event.error, artifacts: event.artifacts ?? run.artifacts, usage: event.usage ?? run.usage }
+              error: event.error, sandboxState: event.sandboxState ?? run.sandboxState,
+              artifacts: event.artifacts ?? run.artifacts, usage: event.usage ?? run.usage }
             : run),
         } : chat);
         if (event.status && !activeStatuses.includes(event.status)) {
@@ -600,7 +613,10 @@ export default function Workbench({ configuredModels = [] }) {
     followChat.current = true;
     setAutomationOpen(false);
     setCapabilitiesOpen(false);
+    setProjectsOpen(false);
+    setNewProject(null);
     setSkillVersionId("");
+    setWorkspaceWrites(false);
     if (id !== activeId) setCurrent(null);
     setActiveId(id);
     storeSelectedChat(id);
@@ -627,6 +643,8 @@ export default function Workbench({ configuredModels = [] }) {
       const runId = clientUUID();
       await api("/api/chat", { data: {
         id, runId, model, prompt, locale, skillVersionId: skillVersionId || null, thinkingLevel: thinkingByModel[model],
+        workspaceWrites: chatSandbox && workspaceWrites,
+        projectId: current?.projectId ?? newProject?.id ?? null,
       } });
       const chat = await api(`/api/workbench/chats/${id}`);
       if (selection.current === selectionAtSend) {
@@ -634,6 +652,7 @@ export default function Workbench({ configuredModels = [] }) {
         followChat.current = true;
         setCurrent(chat);
         setDraft("");
+        setWorkspaceWrites(false);
       }
       setRevision((value) => value + 1);
     } catch (error) {
@@ -645,6 +664,7 @@ export default function Workbench({ configuredModels = [] }) {
   }
 
   function showAutomation() {
+    setProjectsOpen(false);
     setAutomationOpen(true);
     setCapabilitiesOpen(false);
     setNavOpen(false);
@@ -652,8 +672,17 @@ export default function Workbench({ configuredModels = [] }) {
   }
 
   function showCapabilities() {
+    setProjectsOpen(false);
     setAutomationOpen(false);
     setCapabilitiesOpen(true);
+    setNavOpen(false);
+    setNotice(null);
+  }
+
+  function showProjects() {
+    setAutomationOpen(false);
+    setCapabilitiesOpen(false);
+    setProjectsOpen(true);
     setNavOpen(false);
     setNotice(null);
   }
@@ -712,6 +741,7 @@ export default function Workbench({ configuredModels = [] }) {
   if (!account) return <SignIn copy={copy} onToggle={toggleLanguage} onSignIn={loadAccount} />;
 
   const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)} canStop={activeRun?.canCancel}
+    chatSandbox={chatSandbox} workspaceWrites={workspaceWrites} onWorkspaceWrites={setWorkspaceWrites}
     busy={!workspace || sending || Boolean(activeRun) || Boolean(activeId && !current)} model={model} models={models} onModel={setModel}
     thinkingLevel={thinkingByModel[model]} onThinkingLevel={(level) => setThinkingByModel((levels) => ({ ...levels, [model]: level }))}
     onDraft={setDraft} onSend={send} onStop={stop} copy={copy} skills={capabilities?.skills ?? []}
@@ -719,21 +749,24 @@ export default function Workbench({ configuredModels = [] }) {
 
   return (
     <div className="workbench">
-      <Sidebar chats={chats} activeId={automationOpen || capabilitiesOpen ? null : activeId} automation={automationOpen} capabilities={capabilitiesOpen} open={navOpen} onClose={() => setNavOpen(false)}
+      <Sidebar chats={chats} activeId={automationOpen || capabilitiesOpen || projectsOpen ? null : activeId} automation={automationOpen} capabilities={capabilitiesOpen} open={navOpen} onClose={() => setNavOpen(false)}
         onNew={startNew} onSearch={() => setSearchOpen(true)} onSelect={selectChat} onAutomation={() => showAutomation()} onCapabilities={showCapabilities} locale={locale} copy={copy}
         importPreview={hasPreview && workspace?.personal && workspace.role === "owner" ? importPreview : null} importing={importing}
         workspace={workspace} workspaces={workspaces} onWorkspace={selectWorkspace}
+        projects={projectsOpen} onProjects={chatSandbox ? showProjects : null}
         onMembers={canManage ? () => { setMembersOpen(true); setNavOpen(false); } : null} />
       <main className="main-panel">
         <header className="topbar">
           <button type="button" className="icon-button open-nav" aria-label={copy.openNavigation} aria-expanded={navOpen} onClick={() => setNavOpen(true)}><Menu size={21} /></button>
-          <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{automationOpen ? automationCopy[locale].title : capabilitiesOpen ? skillCopy.title : current?.title ?? copy.newTaskTitle}</strong></div>
+          <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{projectsOpen ? projectCopy[locale].title : automationOpen ? automationCopy[locale].title : capabilitiesOpen ? skillCopy.title : current?.title ?? newProject?.name ?? copy.newTaskTitle}</strong></div>
           <button type="button" className="icon-button" aria-label={copy.files} title={copy.files} disabled={!workspace} onClick={() => setFilesOpen(true)}><FolderOpen size={18} /></button>
           <LanguageToggle copy={copy} onToggle={toggleLanguage} />
           <button type="button" className="icon-button" aria-label={copy.signOut} title={copy.signOut} onClick={signOut}><LogOut size={18} /></button>
         </header>
         {notice && <p role="status" className="storage-notice">{notice === "capabilityError" ? skillCopy.capabilityError : skillCopy.errors[notice] || statusLabel(copy, notice)}</p>}
         {!workspace ? <p role="status" className="storage-notice">{memberCopy[locale].noWorkspace}</p>
+          : projectsOpen ? <Projects api={api} locale={locale} currentChat={current} projectId={current?.projectId ?? newProject?.id}
+            onChat={selectChat} onArtifact={setArtifactId} onNew={(project) => { startNew(); setNewProject(project); }} />
           : capabilitiesOpen ? <Capabilities canManage={canManage} api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
           <AutomationPanel canManage={canManage} api={api} locale={locale} models={models}
             onPreviewArtifact={setArtifactId} capabilities={capabilities} />
@@ -759,6 +792,8 @@ export default function Workbench({ configuredModels = [] }) {
                         </div>
                       </div>
                     )}
+                    {activeStatuses.includes(run.status) && ["queued", "limited"].includes(run.sandboxState) &&
+                      <p className="chat-notice" role="status">{statusLabel(copy, run.sandboxState === "queued" ? "chatSandboxQueued" : "chatSandboxQuotaExceeded")}</p>}
                     {run.error && <p className="chat-notice" role="status">{skillCopy.errors[run.error] || statusLabel(copy, run.error)}</p>}
                   </div>
                 ))}

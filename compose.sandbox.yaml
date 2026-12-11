@@ -9,11 +9,13 @@ services:
   web:
     environment:
       P3_SANDBOX_SPOOL: /p3-spool
+      P5_CHAT_SANDBOX: ${P5_CHAT_SANDBOX:-1}
     volumes:
       - <<: *p3-spool
         read_only: true
   worker:
     environment:
       P3_SANDBOX_SPOOL: /p3-spool
+      P5_CHAT_SANDBOX: ${P5_CHAT_SANDBOX:-1}
     volumes:
       - *p3-spool

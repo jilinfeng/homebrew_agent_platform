@@ -3,7 +3,8 @@ import { lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile } from
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import Type from "typebox";
-import { uuid } from "../request.js";
+import { RequestError, uuid } from "../request.js";
+import { database, transaction } from "../../database/client.js";
 
 export const maxFileBytes = 65536;
 const fileNamePattern = /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,115}\.(?:txt|md|csv|json)$/iu;
@@ -40,18 +41,21 @@ export async function listFiles(workspaceId) {
   return entries.filter((entry) => entry.isFile() && validFileName(entry.name)).map(({ name }) => name).sort();
 }
 
-export async function readWorkspaceFile(workspaceId, name) {
+const revision = (stat) => stat ? [stat.dev, stat.ino, stat.ctimeNs, stat.size].join(":") : null;
+
+export async function workspaceFileSnapshot(workspaceId, name) {
   const path = await filePath(workspaceId, name);
   // NONBLOCK prevents a malicious FIFO from blocking the worker. NOFOLLOW rejects a symlink at open time.
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxFileBytes) throw new InvalidFile("fileForbidden");
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || stat.size > maxFileBytes) throw new InvalidFile("fileForbidden");
     const bytes = Buffer.alloc(maxFileBytes + 1);
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
     if (bytesRead > maxFileBytes) throw new InvalidFile("fileTooLarge");
     try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead));
+      return { content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, bytesRead)),
+        version: revision(stat) };
     } catch {
       throw new InvalidFile("fileForbidden");
     }
@@ -60,18 +64,26 @@ export async function readWorkspaceFile(workspaceId, name) {
   }
 }
 
-export async function writeWorkspaceFile(workspaceId, name, content) {
+export async function readWorkspaceFile(workspaceId, name) {
+  return (await workspaceFileSnapshot(workspaceId, name)).content.replace(/^\uFEFF/, "");
+}
+
+export async function writeWorkspaceFile(workspaceId, name, content, expectedVersion) {
   if (typeof content !== "string" || Buffer.byteLength(content) > maxFileBytes) throw new InvalidFile("fileTooLarge");
   const path = await filePath(workspaceId, name);
-  const existing = await lstat(path).catch((error) => {
+  const existing = await lstat(path, { bigint: true }).catch((error) => {
     if (error.code !== "ENOENT") throw error;
   });
-  if (existing && (!existing.isFile() || existing.nlink !== 1)) throw new InvalidFile("fileForbidden");
+  if (existing && (!existing.isFile() || existing.nlink !== 1n)) throw new InvalidFile("fileForbidden");
+  if (expectedVersion !== undefined && revision(existing) !== expectedVersion) {
+    throw new RequestError("workspaceFileConflict", 409);
+  }
 
   const temporary = join(await fileDirectory(workspaceId), `.${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, content, { flag: "wx", mode: 0o600 });
     await rename(temporary, path);
+    return revision(await lstat(path, { bigint: true }));
   } finally {
     await unlink(temporary).catch((error) => {
       if (error.code !== "ENOENT") throw error;
@@ -79,7 +91,16 @@ export async function writeWorkspaceFile(workspaceId, name, content) {
   }
 }
 
-export function workspaceTools(workspaceId) {
+export async function saveWorkspaceFile(workspaceId, name, content, { expectedVersion, client = database(), authorize } = {}) {
+  if (!validFileName(name)) throw new InvalidFile("fileForbidden");
+  return transaction(client, async (connection) => {
+    await connection.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 5159))", [`${workspaceId}/${name}`]);
+    await authorize?.(connection);
+    return writeWorkspaceFile(workspaceId, name, content, expectedVersion);
+  });
+}
+
+export function workspaceTools(workspaceId, save = saveWorkspaceFile) {
   const name = Type.String({ maxLength: 120 });
   return [
     {
@@ -108,7 +129,7 @@ export function workspaceTools(workspaceId) {
       description: "Save text under a file name in the current workspace. Use only when the user asks to create or update a workspace file.",
       parameters: Type.Object({ name, content: Type.String({ maxLength: maxFileBytes }) }),
       async execute(_id, args) {
-        await writeWorkspaceFile(workspaceId, args.name, args.content);
+        await save(workspaceId, args.name, args.content);
         return { content: [{ type: "text", text: args.name }] };
       },
     },

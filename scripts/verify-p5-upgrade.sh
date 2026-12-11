@@ -8,12 +8,18 @@ stage="$(mktemp -d)"
 postgres_container="p5-upgrade-$(node -p 'require("node:crypto").randomBytes(6).toString("hex")')"
 web_pid=
 stub_pid=
+sandbox_pid=
 
 cleanup() {
   result=$?
-  if [[ "$result" != 0 && -f "$stage/web.log" ]]; then cat "$stage/web.log"; fi
+  if [[ "$result" != 0 ]]; then
+    for log in web sandbox stubs; do
+      if [[ -f "$stage/$log.log" ]]; then cat "$stage/$log.log"; fi
+    done
+  fi
   if [[ -n "$web_pid" ]]; then kill "$web_pid" 2>/dev/null || true; wait "$web_pid" 2>/dev/null || true; fi
   if [[ -n "$stub_pid" ]]; then kill "$stub_pid" 2>/dev/null || true; wait "$stub_pid" 2>/dev/null || true; fi
+  if [[ -n "$sandbox_pid" ]]; then kill "$sandbox_pid" 2>/dev/null || true; wait "$sandbox_pid" 2>/dev/null || true; fi
   docker rm -f "$postgres_container" >/dev/null 2>&1 || true
   rm -rf -- "$stage"
 }
@@ -34,6 +40,7 @@ local_port() {
 }
 
 unset DATABASE_URL DEEPSEEK_API_KEY ZAI_API_KEY ZAI_CODING_CN_API_KEY
+export P5_CHAT_SANDBOX="${P5_TEST_REAL_SANDBOX:-0}"
 export PGHOST=127.0.0.1 PGDATABASE=p5_ci PGUSER=postgres
 export POSTGRES_PASSWORD="$(random_token)"
 export PGPASSWORD="$POSTGRES_PASSWORD"
@@ -80,6 +87,7 @@ restore() {
 
 snapshot p4
 restore p4 p5_rollback rollback
+diff -r "$stage/p4/artifacts" "$stage/rollback/artifacts"
 (
   cd "$stage/baseline"
   PGDATABASE=p5_rollback P1_DATA_DIR="$stage/rollback/workspace" P1_ARTIFACT_DIR="$stage/rollback/artifacts" \
@@ -105,7 +113,9 @@ ln -s "$PWD/node_modules" "$stage/previous-p5/node_modules"
   node src/database/setup.js migrate
   upgraded_versions="$(migration_versions)"
   grep -Fxq 'chat-thinking.sql' <<< "$upgraded_versions"
-  test "$(grep -Fxv 'chat-thinking.sql' <<< "$upgraded_versions")" = "$versions"
+  grep -Fxq 'chat-sandbox.sql' <<< "$upgraded_versions"
+  grep -Fxq 'project-delivery.sql' <<< "$upgraded_versions"
+  test "$(grep -Fxv -e 'chat-thinking.sql' -e 'chat-sandbox.sql' -e 'project-delivery.sql' <<< "$upgraded_versions")" = "$versions"
   node src/database/setup.js migrate
   test "$(migration_versions)" = "$upgraded_versions"
 )
@@ -115,14 +125,38 @@ mv "$stage/p4" "$stage/p5"
 export P1_DATA_DIR="$stage/p5/workspace" P1_ARTIFACT_DIR="$stage/p5/artifacts"
 node src/database/setup.js migrate
 node src/database/setup.js migrate
+for tenant in a b; do
+  workspace_id="$(node -e 'console.log(require(process.env.P5_TEST_FIXTURE)[process.argv[1]].workspaceId)' "$tenant")"
+  printf 'synthetic-model-%s\n' "$tenant" | node src/database/setup.js import-model-credential "$workspace_id" qwen
+done
 snapshot p5
 restore p5 p5_restored restored
+diff -r "$stage/p5/workspace" "$stage/restored/workspace"
+diff -r "$stage/p5/artifacts" "$stage/restored/artifacts"
 
 export NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 P1_ARTIFACT_ACCEL=0
 export PGDATABASE=p5_restored
 export P1_DATA_DIR="$stage/restored/workspace" P1_ARTIFACT_DIR="$stage/restored/artifacts"
 stub_port="$(local_port)"
-node scripts/p5-fixtures.mjs stubs "$P3_SANDBOX_SPOOL" "$stub_port" > "$stage/stubs.log" 2>&1 &
+if [[ "$P5_CHAT_SANDBOX" = 1 ]]; then
+  mkdir -m 700 "$P3_SANDBOX_SPOOL"
+  export P5_ARTIFACT_STAGING_DIR="$stage/sandbox-artifact-staging"
+  export P5_WORKSPACE_HOST_ROOT="$P1_DATA_DIR"
+  : "${P3_RUNNER_IMAGE:?Set a locally built sandbox image for the isolation test}"
+  python3 sandbox/supervisor.py --serve "$P3_SANDBOX_SPOOL" > "$stage/sandbox.log" 2>&1 &
+  sandbox_pid=$!
+  for attempt in {1..120}; do
+    if grep -q 'chat-sandbox-ready' "$stage/sandbox.log"; then break; fi
+    kill -0 "$sandbox_pid" 2>/dev/null || { cat "$stage/sandbox.log"; exit 1; }
+    sleep 0.5
+  done
+  grep -q 'chat-sandbox-ready' "$stage/sandbox.log" || { cat "$stage/sandbox.log"; exit 1; }
+  cat "$stage/sandbox.log"
+  model_only=model-only
+else
+  model_only=
+fi
+node scripts/p5-fixtures.mjs stubs "$P3_SANDBOX_SPOOL" "$stub_port" "$model_only" > "$stage/stubs.log" 2>&1 &
 stub_pid=$!
 export QWEN_BASE_URL="http://127.0.0.1:$stub_port/v1"
 web_port="$(local_port)"
