@@ -30,9 +30,15 @@ workbench run --rm --no-deps migrate migrate
 workbench up -d --no-build
 ```
 
-从含 P5 的版本开始，环境文件还需要设置不同于 `POSTGRES_PASSWORD` 且彼此独立的 `WORKBENCH_WEB_DB_PASSWORD` 和 `WORKBENCH_WORKER_DB_PASSWORD`。迁移服务创建和更新这两个受限 PostgreSQL 登录角色。保留原 `BETTER_AUTH_SECRET`、`P3_CREDENTIAL_SECRET`、PostgreSQL 实例及两个文件卷，旧账号和文件沿用原归属。局域网入口继续使用原 HTTP 地址。
+环境文件需要设置不同于 `POSTGRES_PASSWORD` 且彼此独立的 `WORKBENCH_WEB_DB_PASSWORD` 和 `WORKBENCH_WORKER_DB_PASSWORD`。迁移服务创建和更新这两个受限 PostgreSQL 登录角色。保留原 `BETTER_AUTH_SECRET`、`P3_CREDENTIAL_SECRET`、PostgreSQL 实例和数据卷来源，旧账号和文件沿用原归属。升级到 `v0.3.0` 时，把原模型凭据导入对应的已授权工作区。局域网入口继续使用原 HTTP 地址。 [模型凭据导入](p1-workbench.md#模型和文件)
 
 升级时先停止 Web 和 Worker，再执行迁移。确认迁移退出码为 0 后启动服务，并检查登录、聊天和下载。反向代理容器在 Web 重建后重启，以重新解析 Web 服务地址。账号创建使用 `workbench run --rm --no-deps -T migrate create-account <邮箱>`，从标准输入传入密码。
+
+### 聊天沙箱宿主配置
+
+- Linux x86_64 宿主机继续使用 UID 1000 的 systemd 用户服务、cgroup v2 和 Bubblewrap AppArmor 规则。安装 `fuse2fs`，确认 `mke2fs`、`fusermount3` 和 `/dev/fuse` 可用，在 `/etc/fuse.conf` 启用 `user_allow_other`。每轮 `/output` 使用独立的 4 MiB、64 inode 文件系统。
+- 给宿主监督程序设置 `P3_RUNNER_IMAGE` 为本次发布的沙箱镜像，`P5_WORKSPACE_HOST_ROOT` 为此次部署实际挂载的 `workspace-data` 卷在 Docker 主机上的路径，`P5_ARTIFACT_STAGING_DIR` 为与 `spool/` 同级、由监督账号持有的 `0700` 暂存目录。命名卷路径用 `docker volume inspect` 获取。
+- 有多个 systemd drop-in 时，核对最终生效的镜像和卷路径。重载并启动用户服务后，确认 `spool/ready.json` 的心跳持续更新且包含 `chatProtocol=1`。开通原入口前，通过本机私有入口验证登录、真实模型聊天、产物下载和一次性登记脚本。 [P5 复验与生产记录](../archive/分阶段执行清单.md#v030-生产发布)
 
 ## 备份、恢复与回滚
 
