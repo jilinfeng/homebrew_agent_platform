@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { toolFloor } from "../../../src/config/options.js";
+import { controlledTools } from "../../../src/config/options.js";
 import { models } from "../../../src/agent-runtime/model-options.js";
 
 const names = { qwen: "Qwen", deepseek: "DeepSeek", glm: "GLM", web: "网页搜索与读取", skills: "工作区 Skill",
@@ -129,13 +129,13 @@ function ApprovalPanel({ draft, changeSetting, state, workspace }) {
   return <div className="admin-resource-list">
     <section className="admin-resource"><CapabilitySetting name="web" {...{ draft, changeSetting, state, workspace }} /></section>
     <section className="admin-resource" aria-label="工具审批规则">
-      {Object.entries(toolFloor).map(([name, floor]) => <label className="admin-policy-row" key={name}>
+      {controlledTools.map((name) => <label className="admin-policy-row" key={name}>
         <span className="admin-id">{name}{workspace && <small>平台最低要求 · {levels[state.platform.tools[name]]}</small>}</span>
         <select value={draft.tools?.[name] ?? "inherit"} onChange={(event) => changeSetting("tools", name,
           event.target.value === "inherit" ? undefined : Number(event.target.value))}>
           {workspace && <option value="inherit">继承平台</option>}
           {levels.map((label, level) => {
-            const minimum = workspace ? Math.max(floor, state.platform.tools[name]) : floor;
+            const minimum = workspace ? state.platform.tools[name] : 0;
             return (level >= minimum || draft.tools?.[name] === level) &&
               <option key={level} value={level} disabled={level < minimum}>{label}</option>;
           })}

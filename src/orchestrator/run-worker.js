@@ -289,6 +289,7 @@ async function runJob(lock, run, releaseSession) {
 
   let paused = false;
   let executing = false;
+  let automaticEffectStarted = false;
   let approvalCompleted = Boolean(resume);
   let failure;
   try {
@@ -341,39 +342,75 @@ async function runJob(lock, run, releaseSession) {
       prepareWork: () => prepareProjectWork(client, run),
       onQueue: (sandboxState) => appendRunEvent(client, run.id, { sandboxState }, { unlessCancelled: true }),
     }) : [...workspaceTools(run.workspace_id, save), artifactTool(artifacts, signal)];
+    async function withProjectToolLock(tool, operation) {
+      if (!run.project_id || !["write", "edit", "bash"].includes(tool)) return operation();
+      // Sandbox admission can wait. Reserve it before taking the project lock.
+      await review.start();
+      const key = [run.project_id];
+      await client.query("SELECT pg_advisory_lock(hashtextextended($1, 5158))", key);
+      try { return await operation(); }
+      finally { await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 5158))", key); }
+    }
+
+    async function withReviewedTarget(target, operation) {
+      review.expected = target.baseline;
+      review.expectedContent = target.content;
+      try { return await operation(); }
+      finally { delete review.expected; delete review.expectedContent; }
+    }
+
     const fileTools = candidates.filter(({ name }) => config.tools[name] !== 2 && run.config_snapshot.tools[name] !== 2);
     if (run.project_id || inputs.length) {
       await review.start();
       if (!saved) for (const input of inputs) await review.importInput(input);
     }
     const original = new Map();
+    const autoApproval = run.approval_mode === "auto";
     for (const tool of fileTools) {
       const execute = tool.execute.bind(tool);
-      original.set(tool.name, execute);
-      tool.execute = (callId, args, ...rest) => withToolPolicy(client, run, tool.name, async (rule) => {
-        signal.throwIfAborted();
-        usageMeter.check();
-        const operation = toolOperation(manager, tool.name, callId);
-        const invoke = () => usageMeter.tool(tool.name, operation, () => execute(callId, args, ...rest), { signal });
-        const target = await reviewAction(run, tool.name, args, review, rule === 1);
-        if (tool.name === "save_workspace_file" && target.baseline !== (imported.get(args.name) ?? null)) {
-          throw new RequestError("workspaceFileConflict", 409);
-        }
-        if (!target) return invoke();
-        // Creating a project file may proceed without review if the path is still unused.
-        if (tool.name === "write" && target.baseline === null && rule !== 1) {
-          review.expected = null;
-          try { return await invoke(); }
-          finally { delete review.expected; }
-        }
-        await io;
-        await flush();
-        await storeApproval({ client, run, runDir, manager, tool: tool.name, args, callId, target,
-          saved: { ...saveProgress(), usageOperation: operation } });
-        paused = true;
-        abort.abort("waitingApproval");
-        throw new Error("Waiting for human approval");
-      });
+      const name = tool.name;
+      original.set(name, execute);
+      tool.execute = (callId, args, ...rest) => {
+        const applyPolicy = () => withToolPolicy(client, run, name, async (rule) => {
+          signal.throwIfAborted();
+          usageMeter.check();
+          const operation = toolOperation(manager, name, callId);
+          const invoke = (beforeStart, runTool = () => execute(callId, args, ...rest)) =>
+            usageMeter.tool(name, operation, runTool, { signal, beforeStart });
+          const target = await reviewAction(run, name, args, review, rule === 1);
+          if (!target) return invoke();
+          if (name === "save_workspace_file" && target.baseline !== (imported.get(args.name) ?? null)) {
+            throw new RequestError("workspaceFileConflict", 409);
+          }
+          // Creating a project file may proceed if the path is still unused.
+          if (name === "write" && target.baseline === null && rule === 0) {
+            return withReviewedTarget(target, () => invoke());
+          }
+          if (autoApproval && rule === 0) {
+            return withReviewedTarget(target, () => invoke(async (connection) => {
+              if (saved && !automaticEffectStarted) {
+                // The previous manual checkpoint cannot replay a newly authorized effect.
+                await connection.query("UPDATE p1_runs SET approval_resume=NULL WHERE id=$1", [run.id]);
+              }
+              const recorded = await appendRunEvent(connection, run.id, {
+                automaticApproval: { id: operation, tool: name, target: args.name ?? args.command, outcome: "autoApproved" },
+              }, { unlessCancelled: true });
+              if (!recorded) throw new RequestError("stopped", 409);
+            }, () => {
+              automaticEffectStarted = true;
+              return execute(callId, args, ...rest);
+            }));
+          }
+          await io;
+          await flush();
+          await storeApproval({ client, run, runDir, manager, tool: name, args, callId, target,
+            saved: { ...saveProgress(), usageOperation: operation } });
+          paused = true;
+          abort.abort("waitingApproval");
+          throw new Error("Waiting for human approval");
+        });
+        return autoApproval ? withProjectToolLock(name, applyPolicy) : applyPolicy();
+      };
     }
     const tools = [...fileTools, ...capabilities.tools.map((tool) => usageMeter.wrapTool(tool, () => manager))];
     const extensionTools = [...web.extensionTools, ...capabilities.extensionTools];
@@ -390,7 +427,7 @@ async function runJob(lock, run, releaseSession) {
       extensionFactories: [...web.extensionFactories, ...capabilities.extensions],
       extensionTools: [...extensionTools, ...capabilities.mcpNames],
       systemPrompt: [workbenchPrompt(run.locale, sandbox), capabilities.prompt, briefing,
-        inputs.length && `The user selected these exact artifact versions as input. Use the local copies at the listed paths:\n${JSON.stringify(inputs.map(({ path, id, sha256 }) => ({ path, id, sha256 })))}`
+        inputs.length && `The user attached these files. If the user refers to an attached filename, read its listed local copy first:\n${JSON.stringify(inputs.map(({ name, path, id }) => ({ name, path, id })))}`
       ].filter(Boolean).join("\n\n"),
       smokeContext: false,
     });
@@ -444,13 +481,10 @@ async function runJob(lock, run, releaseSession) {
         }
         const result = await usageMeter.tool(tool, operation, async () => {
           executing = true;
-          review.expected = target.baseline;
           if (tool === "save_workspace_file") {
             imported.set(args.name, target.baseline);
-            review.expectedContent = target.content;
           }
-          try { return await execute(callId, args, signal); }
-          finally { delete review.expected; delete review.expectedContent; }
+          return withReviewedTarget(target, () => execute(callId, args, signal));
         }, { signal, beforeStart: async (connection) => {
           if (!await consumeApproval(connection, run)) throw new RequestError("approvalUnavailable", 409);
         } });
@@ -460,16 +494,7 @@ async function runJob(lock, run, releaseSession) {
         approvalCompleted = true;
         await rm(join(runDir, checkpoint.id + ".jsonl"), { force: true });
       });
-      if (run.project_id && ["write", "edit", "bash"].includes(tool)) {
-        // Reserve the sandbox before locking the project. Its admission can wait.
-        await review.start();
-        const key = [run.project_id];
-        await client.query("SELECT pg_advisory_lock(hashtextextended($1, 5158))", key);
-        try { await applyDecision(); }
-        finally { await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 5158))", key); }
-      } else {
-        await applyDecision();
-      }
+      await withProjectToolLock(tool, applyDecision);
     }
     if (!paused && saved) await session.agent.continue();
     if (!saved) await session.prompt(run.prompt, { expandPromptTemplates: false });
@@ -502,7 +527,7 @@ async function runJob(lock, run, releaseSession) {
   const stats = turnUsage();
   if (failure) {
     const closed = await closeChatSandbox(client, run.id);
-    if (stopping.signal.aborted && saved && !executing) {
+    if (stopping.signal.aborted && saved && !executing && !automaticEffectStarted) {
       return;
     }
     if (stopping.signal.aborted && !executing && (await stagedChatFiles(client, run.id)).length) {

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { transaction } from "../database/client.js";
 import { runtimeConfig } from "../config/runtime.js";
+import { controlledTools } from "../config/options.js";
 import { appendRunEvent } from "../workbench/chat/chats.js";
 import { RequestError } from "../workbench/request.js";
 import { workspaceFileSnapshot } from "../workbench/workspaces/files.js";
@@ -30,18 +31,16 @@ export async function reviewAction(run, tool, args, review, forced = false) {
 
 export function publicApproval({ saved, ...display }) { return display; }
 
-const controlledTools = new Set(["bash", "write", "edit", "save_workspace_file", "write_workspace_file"]);
-
 async function toolRule(client, tool) {
   return (await runtimeConfig(client)).tools[tool] ?? 0;
 }
 
 export async function toolDisabled(client, tool) {
-  return controlledTools.has(tool) && await toolRule(client, tool) === 2;
+  return controlledTools.includes(tool) && await toolRule(client, tool) === 2;
 }
 
 export async function withToolPolicy(client, run, tool, operation) {
-  if (!controlledTools.has(tool)) return operation(0);
+  if (!controlledTools.includes(tool)) return operation(0);
   const key = [run.workspace_id];
   await client.query("SELECT pg_advisory_lock_shared(421805,0)");
   try {

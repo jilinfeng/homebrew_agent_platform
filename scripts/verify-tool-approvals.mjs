@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import pg from "pg";
 
 export async function testToolApprovals({ http, json, chat, chatRun, eventually, ownerA, ownerB, workspaceId, authenticateOperator, restart, onEvaluationRun }) {
@@ -9,13 +10,14 @@ export async function testToolApprovals({ http, json, chat, chatRun, eventually,
   const read = async (filename = name) => (await http(filePath(filename), ownerA)).text();
   const tool = process.env.P5_CHAT_SANDBOX === "1" ? "save_workspace_file" : "write_workspace_file";
   const content = "reviewed";
-  function requestSave({ filename = name, existing = true, reply } = {}) {
+  function requestSave({ filename = name, existing = true, reply, approvalMode, sessionId, proposed = content } = {}) {
     const steps = tool === "save_workspace_file" ? [
       ...(existing ? [{ name: "import_workspace_file", args: { name: filename } }] : []),
-      { name: "write", args: { name: filename, content } },
+      { name: "write", args: { name: filename, content: proposed } },
       { name: tool, args: { path: filename, name: filename } },
-    ] : [{ name: tool, args: { name: filename, content } }];
-    return chat(ownerA.account, "P5 sandbox fixture " + JSON.stringify({ account: "a", steps, ...reply }));
+    ] : [{ name: tool, args: { name: filename, content: proposed } }];
+    return chat(ownerA.account, "P5 sandbox fixture " + JSON.stringify({ account: "a", steps, ...reply }),
+      sessionId, null, { approvalMode });
   }
   const pending = (run, oldId) => eventually(() => chatRun(run, ownerA), (row) => row.approval && row.approval.id !== oldId);
   const decide = (run, id, decision, options = ownerA, expect = 200) =>
@@ -30,8 +32,31 @@ export async function testToolApprovals({ http, json, chat, chatRun, eventually,
   assert.equal(createApproval.content ?? createApproval.args.content, content);
   await http(filePath(newFile), { ...ownerA, expect: 404 });
   await decide(creation, createApproval.id, "approve");
-  assert.equal((await finish(creation)).status, "completed");
+  const created = await finish(creation);
+  assert.equal(created.status, "completed");
+  assert.equal(created.approvalMode, "ask");
   assert.equal(await read(newFile), content);
+
+  const autoFile = "approval-auto.txt";
+  const auto = await requestSave({ filename: autoFile, existing: false, approvalMode: "auto" });
+  const autoResult = await finish(auto);
+  assert.equal(autoResult.status, "completed");
+  assert.equal(autoResult.approvalMode, "auto");
+  assert.deepEqual(autoResult.approvalRecords.map(({ tool, target, outcome }) => ({ tool, target, outcome })),
+    [{ tool, target: autoFile, outcome: "autoApproved" }]);
+  assert.equal(await read(autoFile), content);
+  const overwrite = await requestSave({ filename: autoFile, approvalMode: "auto", sessionId: auto.id, proposed: "auto updated" });
+  assert.equal((await finish(overwrite)).status, "completed");
+  assert.equal(await read(autoFile), "auto updated");
+  const switchBack = await requestSave({ filename: autoFile, approvalMode: "ask", sessionId: auto.id });
+  const switchedApproval = (await pending(switchBack)).approval;
+  assert.equal(await read(autoFile), "auto updated");
+  await decide(switchBack, switchedApproval.id, "reject");
+  assert.equal((await finish(switchBack)).error, "approvalRejected");
+  const invalidMode = await json("/api/chat", { ...ownerA, expect: 400, data: {
+    id: randomUUID(), runId: randomUUID(), prompt: "Invalid approval mode", approvalMode: "always",
+  } });
+  assert.equal(invalidMode.error, "invalidApprovalMode");
 
   const recoveryFile = "approval-recovery.txt";
   const replyPrefix = "Continuing after approved save. ";
@@ -130,12 +155,32 @@ export async function testToolApprovals({ http, json, chat, chatRun, eventually,
     await authenticateOperator();
     await json(policy, { account: "ops", data: change(true) });
     assert.deepEqual((await json(policy, { account: "ops" })).disabled, [tool]);
+    const autoBlocked = await requestSave({ filename: "approval-auto-disabled.txt", existing: false, approvalMode: "auto" });
+    assert.deepEqual((await finish(autoBlocked)).approvalRecords, []);
+    await http(filePath("approval-auto-disabled.txt"), { ...ownerA, expect: 404 });
     await json(policy, { account: "ops", data: change(false) });
     await decide(blocked, proposal.id, "approve", ownerA, 409);
     const blockedResult = await finish(blocked);
     assert.equal(blockedResult.error, "toolDisabled");
     assert.deepEqual(blockedResult.approvalRecords, [{ id: proposal.id, tool, target: blockedName, outcome: "disabled" }]);
     await http(filePath(blockedName), { ...ownerA, expect: 404 });
+
+    const configuration = `/api/admin/configuration?workspace=${workspaceId}`;
+    const operator = { account: "ops" };
+    const previous = await json(configuration, operator);
+    const publish = (state, document) => json(configuration, { ...operator, data: { document,
+      expectedVersion: state.version, expectedPlatformVersion: state.effective.platformVersion, reason: "Approval mode regression" } });
+    await publish(previous, { ...previous.document, tools: { ...previous.document.tools, [tool]: 1 } });
+    try {
+      const forced = await requestSave({ filename: autoFile, approvalMode: "auto" });
+      const review = (await pending(forced)).approval;
+      assert.equal(await read(autoFile), "auto updated");
+      await decide(forced, review.id, "approve");
+      assert.equal((await finish(forced)).status, "completed");
+      assert.equal(await read(autoFile), content);
+    } finally {
+      await publish(await json(configuration, operator), previous.document);
+    }
   } finally { await db.end(); }
-  console.log("Workspace creation and overwrite approval verified, including rejection, restart, changed target, authorization, expiry and cancellation");
+  console.log("Manual and automatic workspace approval, administrator policy, restart, target changes and cancellation passed");
 }

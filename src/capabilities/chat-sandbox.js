@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import Type from "typebox";
 import { RequestError, uuid } from "../workbench/request.js";
-import { getArtifact, readArtifact } from "../workbench/artifacts/artifacts.js";
+import { artifactInputPath, findArtifactByName, getArtifact, readArtifact } from "../workbench/artifacts/artifacts.js";
 import { stageChatFile, stagedChatFile } from "../workbench/artifacts/chat-staging.js";
 import { listFiles, saveWorkspaceFile, workspaceFileSnapshot } from "../workbench/workspaces/files.js";
 import { waitForSandbox } from "./sandbox-readiness.js";
@@ -234,15 +234,15 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
       imported.set(args.name, version);
       return args.name;
     }),
-    tool("import_artifact", "Copy a completed artifact from this workspace into this run by its artifact ID.",
-      { id: Type.String({ pattern: uuid.source }), name }, async ({ id, name }) => {
-        const artifact = await getArtifact(workspace, id);
+    tool("import_artifact", "Open an earlier published artifact by its exact filename (name). Uses the newest match in the current project, then the newest unassigned workspace match. Returns the local path to read. If id is known, selects that specific artifact and name is an optional destination for the copy.",
+      { id: Type.Optional(Type.String({ pattern: uuid.source })), name: Type.Optional(name) }, async ({ id, name }) => {
+        const artifact = id ? await getArtifact(workspace, id, client) : await findArtifactByName(workspace, run.project_id, name, client);
         if (artifact.project_id && artifact.project_id !== run.project_id) {
           throw new RequestError("notFound", 404);
         }
-        const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readArtifact(artifact));
-        await action("import", { name, content });
-        return name;
+        const destination = (id && name) || artifactInputPath(artifact);
+        await review.importInput({ ...artifact, path: destination });
+        return destination;
       }),
     tool("save_workspace_file", "Request approval to save a run file in the workspace. Use only when the user explicitly asks to save it there. Import an existing workspace file before updating it.",
       { path, name }, async ({ path, name }) => {

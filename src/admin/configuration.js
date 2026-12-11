@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { models } from "../agent-runtime/model-options.js";
-import { capabilities, toolFloor } from "../config/options.js";
+import { capabilities, controlledTools } from "../config/options.js";
 import { database } from "../database/client.js";
 import { RequestError, uuid } from "../workbench/request.js";
 
@@ -31,13 +31,13 @@ function validateDocument(document, workspace, state) {
   if (caps !== undefined && (!object(caps) || Object.entries(caps).some(([name, value]) =>
     !capabilities.includes(name) || typeof value !== "boolean" || (workspace && value)))) invalid();
   if (tools !== undefined && (!object(tools) || Object.entries(tools).some(([name, level]) =>
-    !Object.hasOwn(toolFloor, name) || !Number.isInteger(level) || level < toolFloor[name] || level > 2 ||
+    !controlledTools.includes(name) || !Number.isInteger(level) || level < 0 || level > 2 ||
       (workspace && level < state.platform.tools[name] && level !== state.document.tools?.[name])))) invalid();
   if (skillPins !== undefined && (!workspace || !object(skillPins) || Object.entries(skillPins).some(([name, value]) =>
     !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64 ||
       !state.skills.some((skill) => skill.name === name && (value === false || skill.id === value))))) invalid();
   if (!workspace && (!defaultModel || !allowed?.length || !caps || !tools ||
-    capabilities.some((name) => !Object.hasOwn(caps, name)) || Object.keys(toolFloor).some((name) => !Object.hasOwn(tools, name)))) invalid();
+    capabilities.some((name) => !Object.hasOwn(caps, name)) || controlledTools.some((name) => !Object.hasOwn(tools, name)))) invalid();
   return document;
 }
 

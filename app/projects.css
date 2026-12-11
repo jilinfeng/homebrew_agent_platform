@@ -157,7 +157,7 @@
 .project-kinds svg { flex: 0 0 auto; color: var(--accent); }
 .project-kinds small { display: block; color: var(--muted); line-height: 1.4; }
 
-.composer-context { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 3px 7px; }
+.composer-context { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .composer-project {
   display: inline-flex;
   align-items: center;
@@ -173,7 +173,7 @@
 }
 button.composer-project:hover { background: var(--soft-green); }
 .composer-project svg { flex: 0 0 auto; }
-.composer-project span, .composer-project select { max-width: min(245px, 56vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-project span, .composer-project select { max-width: min(120px, 31vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-project select { min-width: 0; border: 0; padding: 1px 0; color: inherit; background: transparent; font: inherit; }
 .composer-project:has(select:disabled) { color: var(--muted); }
 

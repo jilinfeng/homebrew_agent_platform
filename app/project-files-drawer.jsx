@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Download, FileText, Folder, PanelRightClose } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { ArrowLeft, ChevronRight, Download, FileText, Folder, PanelRightClose, Plus, Search, Upload, X } from "lucide-react";
 import { ArtifactPreview, FilePreview } from "./artifacts.jsx";
 
 export const executionCopy = {
@@ -14,7 +14,9 @@ export const executionCopy = {
     busy: "运行中，等待文件更新。", loading: "正在加载…", failed: "无法访问此文件或目录。",
     fileTooLarge: "文件超过 256 KiB 的预览上限。",
     workDirectoryMissing: "工作目录不存在，或包含不支持的文件链接。", invalidProjectPath: "请选择项目内的相对目录。",
-    inputs: "输入产物", select: "选择输入版本", remove: "移除", download: "下载",
+    addFile: "添加文件", addArtifact: "添加产物", addExistingArtifact: "添加已有产物", uploadFiles: "上传图片或文件",
+    backToAdd: "返回添加菜单", searchArtifacts: "搜索产物文件名", noMatches: "没有匹配的产物。",
+    remove: "移除", download: "下载",
     waitingApproval: "等待人工确认", resuming: "正在恢复执行", approvalOutcomeUnknown: "工具结果未知，需要人工核对",
     toolDisabled: "管理员已停用该工具，待执行的操作已停止。", details: "查看运行详情",
     configure: "配置目录与输入", saved: "保存配置", resize: "调整边栏宽度", objective: "任务指令",
@@ -28,7 +30,9 @@ export const executionCopy = {
     busy: "Waiting for the running task to release its files.", loading: "Loading…", failed: "This file or directory is unavailable.",
     fileTooLarge: "The file exceeds the 256 KiB preview limit.",
     workDirectoryMissing: "The working directory is missing or contains unsupported file links.", invalidProjectPath: "Choose a path inside the project.",
-    inputs: "Input artifacts", select: "Choose an input version", remove: "Remove", download: "Download",
+    addFile: "Add files", addArtifact: "Add artifact", addExistingArtifact: "Add existing artifact", uploadFiles: "Upload images or files",
+    backToAdd: "Back to add menu", searchArtifacts: "Search artifact filenames", noMatches: "No matching artifacts.",
+    remove: "Remove", download: "Download",
     waitingApproval: "Waiting for approval", resuming: "Resuming execution", approvalOutcomeUnknown: "Tool result is unknown. Review required.",
     toolDisabled: "An administrator disabled this tool. The pending action was stopped.", details: "Open run details",
     configure: "Configure directory and inputs", saved: "Save configuration", resize: "Resize sidebar", objective: "Task instructions",
@@ -90,27 +94,100 @@ export function DirectoryTree({ api, project, session, root, generation, copy, o
   </>;
 }
 
-export function InputVersions({ api, locale, project, value, onChange, disabled }) {
+export function AttachedArtifacts({ locale, value, onChange, disabled }) {
   const copy = executionCopy[locale];
+  if (!value.length) return null;
+  return <div className="attached-artifacts">
+    {value.map((item) => <button key={item.id} type="button" className="artifact-chip" disabled={disabled}
+      aria-label={`${copy.remove} ${item.name}`} title={[item.name, item.runTitle, item.createdAt && new Date(item.createdAt).toLocaleString(locale)].filter(Boolean).join(" · ")}
+      onClick={() => onChange(value.filter(({ id }) => id !== item.id))}>
+      <FileText size={14} aria-hidden="true" /><span>{item.name}</span><X size={13} aria-hidden="true" />
+    </button>)}
+  </div>;
+}
+
+export function AddArtifact({ api, locale, project, value, onChange, disabled, compact, onFiles }) {
+  const copy = executionCopy[locale];
+  const id = useId();
+  const trigger = useRef(null);
+  const panel = useRef(null);
+  const search = useRef(null);
+  const upload = useRef(null);
   const [open, setOpen] = useState(false);
+  const [showArtifacts, setShowArtifacts] = useState(false);
+  const [query, setQuery] = useState("");
   const params = new URLSearchParams({ inputs: "1" });
   if (project) params.set("project", project);
-  const { data, error } = useResult(api, open ? `/api/workbench/artifacts?${params}` : null);
-  return <div className="input-versions">
-    {value.map((item) => <button key={item.id} type="button" className="artifact-action" disabled={disabled}
-      title={`${copy.remove} · ${item.runTitle ?? ""} · ${item.sha256 ?? item.id}`}
-      onClick={() => onChange(value.filter(({ id }) => id !== item.id))}>{item.name ?? item.id} · {(item.sha256 ?? item.id).slice(0, 8)} ×</button>)}
-    {!disabled && value.length < 8 && <button type="button" className="artifact-action" aria-expanded={open}
-      onClick={() => setOpen(!open)}>{copy.select}</button>}
-    {!disabled && open && <select aria-label={copy.inputs} value="" disabled={!data?.length} onChange={(event) => {
-      const file = data.find(({ id }) => id === event.target.value);
-      if (file) onChange([...value, file]);
-      setOpen(false);
-    }}>
-      <option value="">{error ? copy.failed : data ? (data.length ? copy.select : copy.noArtifacts) : copy.loading}</option>
-      {data?.filter(({ id }) => !value.some((item) => item.id === id)).map((item) => (
-        <option key={item.id} value={item.id}>{item.name} · {item.runTitle ?? item.runId} · {item.sha256.slice(0, 8)}</option>))}
-    </select>}
+  if (query.trim()) params.set("q", query.trim());
+  const label = compact ? copy.addFile : copy.addArtifact;
+  const full = value.length >= 8;
+  const picking = !onFiles || showArtifacts;
+  const { data, error } = useResult(api, open && picking && !full ? `/api/workbench/artifacts?${params}` : null);
+  const matches = data?.filter((item) => !value.some(({ id }) => id === item.id));
+
+  function close() {
+    panel.current.hidePopover();
+  }
+
+  function attach(item) {
+    onChange([...value, item]);
+    close();
+    trigger.current.focus();
+  }
+
+  useEffect(() => {
+    if (disabled && panel.current?.matches(":popover-open")) panel.current.hidePopover();
+  }, [disabled]);
+
+  useEffect(() => {
+    if (open) (picking ? search : upload).current?.focus();
+  }, [open, picking]);
+
+  return <div className="add-artifact">
+    <button ref={trigger} type="button" className={compact ? "icon-button composer-add" : "automation-button add-artifact-button"}
+      popoverTarget={id} aria-expanded={open} aria-label={label} title={label} disabled={disabled || (full && !onFiles)}>
+      <Plus size={compact ? 20 : 16} aria-hidden="true" />{!compact && label}
+    </button>
+    <div ref={panel} id={id} popover="auto" className={picking ? "artifact-picker" : "artifact-picker artifact-picker-menu"}
+      role="group" aria-label={label}
+      onToggle={(event) => {
+        setOpen(event.newState === "open");
+        if (event.newState === "closed") {
+          setShowArtifacts(false);
+          setQuery("");
+        }
+      }}
+      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
+      {!picking ? <>
+        <button ref={upload} type="button" className="artifact-picker-item" onClick={() => { close(); onFiles(); }}>
+          <Upload size={17} aria-hidden="true" /><span>{copy.uploadFiles}</span>
+        </button>
+        <button type="button" className="artifact-picker-item" disabled={full} onClick={() => setShowArtifacts(true)}>
+          <FileText size={17} aria-hidden="true" /><span>{copy.addExistingArtifact}</span><ChevronRight size={15} aria-hidden="true" />
+        </button>
+      </> : !full && <>
+        <div className="artifact-picker-search">
+          {onFiles ? <button type="button" className="icon-button artifact-picker-back" aria-label={copy.backToAdd}
+            title={copy.backToAdd} onClick={() => { setShowArtifacts(false); setQuery(""); }}>
+            <ArrowLeft size={16} aria-hidden="true" />
+          </button> : <Search size={16} aria-hidden="true" />}
+          <input ref={search} type="search" maxLength={120} aria-label={copy.searchArtifacts} placeholder={copy.searchArtifacts}
+            value={query} onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
+                if (matches?.length === 1) attach(matches[0]);
+              }
+            }} />
+        </div>
+        <div className="artifact-picker-results">
+          {matches?.length ? matches.map((item) => <button key={item.id} type="button" className="artifact-picker-item" onClick={() => attach(item)}>
+            <FileText size={17} aria-hidden="true" />
+            <span><strong>{item.name}</strong><small>{[item.runTitle, new Date(item.createdAt).toLocaleString(locale)].filter(Boolean).join(" · ")}</small></span>
+          </button>) : <p role="status">{error ? copy.failed : !data ? copy.loading : query.trim() || data.length ? copy.noMatches : copy.noArtifacts}</p>}
+        </div>
+      </>}
+    </div>
   </div>;
 }
 

@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  ArrowDownRight, ArrowUp, Bell, Brain, CalendarDays, ChevronRight, FolderOpen, House, Languages, LibraryBig, ListTodo, LogOut,
-  Mail, Menu, MessageCircle, PanelRightOpen, Plus, Search, Sparkles, Square, X,
+  ArrowDownRight, ArrowUp, Bell, Brain, CalendarDays, ChevronRight, FolderOpen, FolderTree, House, Languages, LibraryBig, ListTodo, LogOut,
+  Mail, Menu, MessageCircle, PanelRightOpen, Plus, Search, ShieldCheck, Sparkles, Square, X,
 } from "lucide-react";
 import { brandName, defaultLocale, isLocale, translations } from "./i18n.js";
 import AutomationPanel from "./automations.jsx";
@@ -15,8 +15,9 @@ import { automationCopy } from "./automation-copy.js";
 import { clientUUID } from "./client-uuid.js";
 import { ToolApproval, ToolApprovalHistory } from "./tool-approval.jsx";
 import { ArtifactCards } from "./artifacts.jsx";
-import { executionCopy, InputVersions, ProjectFilesDrawer } from "./project-files-drawer.jsx";
+import { AddArtifact, AttachedArtifacts, executionCopy, ProjectFilesDrawer } from "./project-files-drawer.jsx";
 import { defaultThinkingLevels, thinkingLevels } from "../src/agent-runtime/model-options.js";
+import { approvalModes, defaultApprovalMode } from "../src/workbench/chat/approval-modes.js";
 import Projects, { projectCopy, useProjectDirectory } from "./projects.jsx";
 import Notifications, { notificationCopy } from "./notifications.jsx";
 
@@ -134,9 +135,12 @@ function SearchDialog({ onClose, onSelect, locale, copy, api }) {
   );
 }
 
-function Composer({ draft, inputRef, generating, busy, model, models, modelReady, onModel, thinkingLevel, onThinkingLevel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy, projectSelection, chatProject, projectsCopy, onOpenProject, executionControls }) {
+function Composer({ draft, inputRef, generating, busy, model, models, modelReady, onModel, thinkingLevel, onThinkingLevel,
+  approvalMode, onApprovalMode, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy,
+  projectSelection, chatProject, projectsCopy, onOpenProject, directoryControl, artifactControls }) {
   return (
     <form className="composer" onSubmit={onSend}>
+      {artifactControls && <AttachedArtifacts {...artifactControls} />}
       <textarea
         ref={inputRef} aria-label={copy.promptLabel} maxLength={12000} rows={2} value={draft}
         placeholder={copy.promptPlaceholder}
@@ -148,22 +152,27 @@ function Composer({ draft, inputRef, generating, busy, model, models, modelReady
           }
         }}
       />
-      {(projectSelection || chatProject) && <div className="composer-context">
-        {projectSelection && <label className="composer-project" title={projectSelection.selected?.name ?? projectsCopy.choose}>
-          <FolderOpen size={15} aria-hidden="true" />
-          <select aria-label={projectsCopy.choose} value={projectSelection.selected?.id ?? ""}
-            disabled={busy || !projectSelection.items.length} onChange={(event) => projectSelection.choose(event.target.value)}>
-            <option value="">{projectSelection.loading && !projectSelection.items.length ? projectsCopy.loading : projectsCopy.noProject}</option>
-            {projectSelection.items.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-          </select>
-        </label>}
-        {projectSelection?.error && <button type="button" className="composer-project" onClick={projectSelection.retry}>{projectsCopy.retry}</button>}
-        {chatProject && <button type="button" className="composer-project" aria-label={`${projectsCopy.title} · ${chatProject.name}`}
-          title={chatProject.name} onClick={onOpenProject}><FolderOpen size={15} /><span>{chatProject.name}</span><ChevronRight size={14} /></button>}
-      </div>}
-      {executionControls}
       <div className="composer-tools">
-        <div className="composer-options">
+        <div className="composer-context">
+          {artifactControls && <AddArtifact compact {...artifactControls} />}
+          {projectSelection && <label className="composer-project" title={projectSelection.selected?.name ?? projectsCopy.choose}>
+            <FolderOpen size={15} aria-hidden="true" />
+            <select aria-label={projectsCopy.choose} value={projectSelection.selected?.id ?? ""}
+              disabled={busy || !projectSelection.items.length} onChange={(event) => projectSelection.choose(event.target.value)}>
+              <option value="">{projectSelection.loading && !projectSelection.items.length ? projectsCopy.loading : projectsCopy.noProject}</option>
+              {projectSelection.items.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>}
+          {projectSelection?.error && <button type="button" className="composer-project" onClick={projectSelection.retry}>{projectsCopy.retry}</button>}
+          {chatProject && <button type="button" className="composer-project" aria-label={`${projectsCopy.title} · ${chatProject.name}`}
+            title={chatProject.name} onClick={onOpenProject}><FolderOpen size={15} /><span>{chatProject.name}</span><ChevronRight size={14} /></button>}
+          {directoryControl}
+        </div>
+        <div className="composer-actions">
+          {skills.some(({ enabled }) => enabled) && <label className="model-chip composer-skill">
+            <select value={skillVersionId} aria-label={skillCopy.selectSkill} disabled={busy}
+              onChange={(event) => onSkill(event.target.value)}><SkillOptions skills={skills} copy={skillCopy} /></select>
+          </label>}
           <label className="model-chip">
             <span aria-hidden="true" />
             <select value={model} onChange={(event) => onModel(event.target.value)} aria-label={copy.model} disabled={busy}>
@@ -178,13 +187,14 @@ function Composer({ draft, inputRef, generating, busy, model, models, modelReady
               {thinkingLevels[model].map((level) => <option value={level} key={level}>{copy.thinkingLevels[level]}</option>)}
             </select>
           </label>
-          {skills.some(({ enabled }) => enabled) && <label className="model-chip composer-skill">
-            <select value={skillVersionId} aria-label={skillCopy.selectSkill} disabled={busy}
-              onChange={(event) => onSkill(event.target.value)}><SkillOptions skills={skills} copy={skillCopy} /></select>
-          </label>}
-        </div>
-        <div className="composer-actions">
-          <span className="keyboard-hint">{copy.submitHint}</span>
+          <label className={approvalMode === "auto" ? "model-chip approval-mode-chip is-auto" : "model-chip approval-mode-chip"}
+            title={copy.approvalModeDescription[approvalMode]}>
+            <ShieldCheck size={14} aria-hidden="true" />
+            <select value={approvalMode} aria-label={copy.approvalMode} disabled={busy}
+              onChange={(event) => onApprovalMode(event.target.value)}>
+              {approvalModes.map((mode) => <option key={mode} value={mode}>{copy.approvalModes[mode]}</option>)}
+            </select>
+          </label>
           {generating ? <button className="send-button stop-button" type="button" aria-label={copy.stop} title={copy.stop} onClick={onStop}><Square size={15} fill="currentColor" /></button>
             : <button className="send-button" type="submit" aria-label={copy.send} title={modelReady ? copy.send : copy.modelNotConfigured} disabled={busy || !draft.trim() || !modelReady}><ArrowUp size={19} strokeWidth={2} /></button>}
         </div>
@@ -447,6 +457,8 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
   });
   const [modelChoice, setModel] = useState(null);
   const [thinkingByModel, setThinkingByModel] = useState(defaultThinkingLevels);
+  const [approvalChoice, setApprovalChoice] = useState(null);
+  const approvalMode = approvalChoice ?? current?.runs.at(-1)?.approvalMode ?? defaultApprovalMode;
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
@@ -570,6 +582,8 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
             if (run.id !== id || seq <= run.seq) return run;
             const reviewed = event.approvalOutcome && run.approval?.id === event.approvalId ? run.approval : null;
             const approvalRecords = run.approvalRecords ?? [];
+            const record = event.automaticApproval ?? (reviewed && { id: reviewed.id, tool: reviewed.tool,
+              target: reviewed.args.name ?? reviewed.args.command, outcome: event.approvalOutcome });
             return { ...run, seq, answer: (event.resetOutput?.answer ?? run.answer) + (event.delta ?? ""),
               thinking: (event.resetOutput?.thinking ?? run.thinking ?? "") + (event.thinkingDelta ?? ""),
               status: event.status || run.status,
@@ -577,8 +591,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
                 event.approval ? "waitingApproval" : event.approvalDecision === "approve" ? "resuming" : run.approvalState,
               approvalDecision: event.approval !== undefined ? null : event.approvalDecision ?? run.approvalDecision,
               approval: event.approval === undefined ? run.approval : event.approval,
-              approvalRecords: reviewed ? [...approvalRecords, { id: reviewed.id, tool: reviewed.tool,
-                target: reviewed.args.name ?? reviewed.args.command, outcome: event.approvalOutcome }] : approvalRecords,
+              approvalRecords: record ? [...approvalRecords, record] : approvalRecords,
               error: event.error, sandboxState: event.sandboxState ?? run.sandboxState,
               artifacts: event.artifacts ?? run.artifacts, usage: event.usage ?? run.usage };
           }),
@@ -652,6 +665,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
     setProjectsOpen(false);
     setNewProject(null);
     setSkillVersionId("");
+    setApprovalChoice(null);
     setWorkDir(null);
     setInputArtifacts([]);
     setDrawer({ open: false, selection: null });
@@ -684,7 +698,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
       await api("/api/chat", { data: {
         id, runId, model, prompt, locale, skillVersionId: skillVersionId || null, thinkingLevel: thinkingByModel[model],
         projectId: !activeId ? newProject?.id : undefined,
-        workDir: chosenWorkDir, artifactIds: inputArtifacts.map(({ id }) => id),
+        workDir: chosenWorkDir, artifactIds: inputArtifacts.map(({ id }) => id), approvalMode,
       } });
       if (selection.current === selectionAtSend) {
         if (!activeId) {
@@ -798,15 +812,19 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
       if (drawer.open) setDrawer({ open: true, selection: null });
     },
   };
-  const executionControls = chatSandbox && <div className="composer-context">
-    {project && <button type="button" className="composer-project" disabled={busy}
-      onClick={() => setDrawer({ open: true, choosing: true, selection: null })}>
-      <FolderOpen size={15} /><span>{runCopy.directory} · {chosenWorkDir || runCopy.root}</span></button>}
-    <InputVersions api={api} locale={locale} project={project?.id} value={inputArtifacts} onChange={setInputArtifacts} disabled={busy} />
-  </div>;
+  const directoryControl = project && <button type="button" className="composer-project" disabled={busy}
+    aria-label={`${runCopy.directory} · ${chosenWorkDir || runCopy.root}`} title={chosenWorkDir || runCopy.root}
+    onClick={() => setDrawer({ open: true, choosing: true, selection: null })}>
+    <FolderTree size={15} /><span>{chosenWorkDir || runCopy.root}</span></button>;
+  const artifactControls = chatSandbox && {
+    api, locale, project: project?.id, value: inputArtifacts, onChange: setInputArtifacts, disabled: busy,
+    onFiles: () => setFilesOpen(true),
+  };
   const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)}
     projectSelection={projectSelection} chatProject={chatProject} projectsCopy={projectsCopy} onOpenProject={showProjects}
-    busy={busy} model={model} models={models} modelReady={modelReady} onModel={setModel} executionControls={executionControls}
+    busy={busy} model={model} models={models} modelReady={modelReady} onModel={setModel}
+    artifactControls={artifactControls} directoryControl={directoryControl}
+    approvalMode={approvalMode} onApprovalMode={setApprovalChoice}
     thinkingLevel={thinkingByModel[model]} onThinkingLevel={(level) => setThinkingByModel((levels) => ({ ...levels, [model]: level }))}
     onDraft={setDraft} onSend={send} onStop={stop} copy={copy} skills={capabilities?.skills ?? []}
     skillVersionId={skillVersionId} onSkill={setSkillVersionId} skillCopy={skillCopy} />;
@@ -851,8 +869,8 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
                     <div className="user-turn"><p>{run.prompt}</p></div>
                     {(run.workDir || run.inputs?.length > 0) && <div className="turn-inputs">
                       {run.workDir && <small>{runCopy.directory} · {run.workDir}</small>}
-                      {run.inputs?.map(({ id, name, sha256 }) => <button key={id} type="button" className="artifact-action"
-                        onClick={() => showArtifact(id)}>{name} · {sha256?.slice(0, 8)}</button>)}
+                      {run.inputs?.map(({ id, name, sha256 }) => <button key={id} type="button" className="artifact-chip"
+                        title={sha256} onClick={() => showArtifact(id)}><span>{name}</span></button>)}
                     </div>}
                     {(run.answer || run.thinking || run.usage || run.artifacts?.length > 0 || activeStatuses.includes(run.status)) && (
                       <div className="assistant-turn">
@@ -932,7 +950,8 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
         } : chatScreen && !current?.automationRunId && chatSandbox && !busy && inputArtifacts.length < 8 ? (file) => {
           if (file.projectId && file.projectId !== project?.id) return setNotice("notFound");
           setInputArtifacts((items) => items.some(({ id }) => id === file.id) ? items : [...items, file]);
-          inputRef.current?.focus();
+          closeArtifact();
+          requestAnimationFrame(() => inputRef.current?.focus());
         } : null} markdownComponents={markdownComponents} />}
     </div>
   );
