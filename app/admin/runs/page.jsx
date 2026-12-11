@@ -6,6 +6,7 @@ import { adminSession } from "../../../src/admin/auth.js";
 import { runConfiguration } from "../../../src/admin/configuration.js";
 import { operationLabels, operationRuns, operationsTimeline, opsFilters, runKinds, runStatuses } from "../../../src/admin/operations-center.js";
 import { RequestError } from "../../../src/workbench/request.js";
+import { WorkbenchPickerField } from "../../workbench-picker.jsx";
 import { AdminShell, InvalidFilters, PageHeader, Pagination, Timestamp, url } from "../components.jsx";
 import { RunActionForm } from "./actions.jsx";
 
@@ -89,12 +90,10 @@ export default async function RunsPage({ searchParams }) {
       <form className="admin-filters admin-usage-filters" action={path}>
         <label>工作区 ID<input name="workspace" maxLength={36} defaultValue={filters.workspace ?? ""} /></label>
         <label>运行 ID<input name="run" maxLength={36} defaultValue={filters.run ?? ""} /></label>
-        <label>类型<select name="kind" defaultValue={filters.kind ?? ""}><option value="">全部</option>
-          {Object.entries(runKinds).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select></label>
-        <label>状态<select name="status" defaultValue={filters.status ?? ""}><option value="">全部</option>
-          {Object.entries(runStatuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select></label>
+        <WorkbenchPickerField label="类型" name="kind" defaultValue={filters.kind ?? ""}
+          options={[{ value: "", label: "全部" }, ...Object.entries(runKinds).map(([value, label]) => ({ value, label }))]} />
+        <WorkbenchPickerField label="状态" name="status" defaultValue={filters.status ?? ""}
+          options={[{ value: "", label: "全部" }, ...Object.entries(runStatuses).map(([value, label]) => ({ value, label }))]} />
         <button className="admin-primary" type="submit"><Search size={16} />查询</button>
       </form>
       {result.items.length ? <table className="admin-table">

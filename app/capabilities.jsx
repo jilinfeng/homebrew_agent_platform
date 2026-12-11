@@ -2,15 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { capabilityCopy } from "./capability-copy.js";
+import { WorkbenchPickerField } from "./workbench-picker.jsx";
 
 const endpoint = "/api/capabilities";
 
-export function SkillOptions({ skills, copy }) {
-  return <>
-    <option value="">{copy.automatic}</option>
-    {skills.filter(({ enabled }) => enabled).map(({ id, name, version }) =>
-      <option key={id} value={id}>{name} · {version}</option>)}
-  </>;
+export function skillOptions(skills, copy) {
+  return [{ value: "", label: copy.automatic }, ...skills.filter(({ enabled }) => enabled).map(({ id, name, version }) =>
+    ({ value: id, label: `${name} · ${version}` }))];
 }
 
 async function encodeAttachments(files, directory) {
@@ -57,9 +55,8 @@ function Skills({ skills, copy, busy, mutate, refresh }) {
       <label>{copy.version}<input name="version" required maxLength={40} placeholder="1.0.0" /></label>
       <label className="automation-wide">{copy.keywords}<input name="keywords" maxLength={620} /></label>
       <label>{copy.attachments}<input name="files" type="file" multiple /></label>
-      <label>{copy.directory}<select name="directory">
-        {["references", "assets", "scripts"].map((directory) => <option key={directory}>{directory}</option>)}
-      </select></label>
+      <WorkbenchPickerField label={copy.directory} name="directory"
+        options={["references", "assets", "scripts"].map((directory) => ({ value: directory, label: directory }))} />
       <button type="submit" className="automation-primary" disabled={busy}>{copy.save}</button>
     </form>}
     {skills.length ? <ul className="automation-list">{skills.map((skill) => (
@@ -116,9 +113,8 @@ function Memory({ memories, copy, busy, mutate, refresh }) {
       <button type="button" className="automation-primary" onClick={() => setDraft({})}>{copy.addMemory}</button>
     </div>
     {draft && <form key={draft.id || "new"} className="automation-form" onSubmit={submit}>
-      <label>{copy.memoryKind}<select name="kind" defaultValue={draft.kind || "preference"}>
-        {Object.entries(copy.kinds).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      </select></label>
+      <WorkbenchPickerField label={copy.memoryKind} name="kind" defaultValue={draft.kind || "preference"}
+        options={Object.entries(copy.kinds).map(([value, label]) => ({ value, label }))} />
       <label>{copy.memoryTitle}<input name="title" required maxLength={100} defaultValue={draft.title} /></label>
       <label className="automation-wide">{copy.memoryContent}<textarea name="content" required maxLength={1200} rows={3} defaultValue={draft.content} /></label>
       <div className="capability-attachments automation-wide">

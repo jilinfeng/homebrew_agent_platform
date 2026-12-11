@@ -7,8 +7,9 @@ import { ArtifactCards } from "./artifacts.jsx";
 import { automationCopy } from "./automation-copy.js";
 import { capabilityCopy } from "./capability-copy.js";
 import { translations } from "./i18n.js";
-import { SkillOptions } from "./capabilities.jsx";
+import { skillOptions } from "./capabilities.jsx";
 import { AddArtifact, AttachedArtifacts, DirectoryTree, executionCopy } from "./project-files-drawer.jsx";
+import { WorkbenchPickerField } from "./workbench-picker.jsx";
 
 const endpoint = "/api/automations";
 
@@ -24,14 +25,11 @@ function TaskExecution({ projects, locale, api, value, onChange, busy }) {
   const attachments = { api, locale, project: value.projectId, value: value.inputs, disabled: busy,
     onChange: (inputs) => onChange({ ...value, inputs }) };
   return <div className="automation-wide task-execution">
-    <label>{locale === "en" ? "Project" : "项目"}<select value={value.projectId ?? ""}
-      disabled={busy} onChange={(event) => {
+    <WorkbenchPickerField label={locale === "en" ? "Project" : "项目"} value={value.projectId ?? ""}
+      disabled={busy} onChange={(projectId) => {
         setChoosing(false);
-        onChange({ projectId: event.target.value || null, workDir: "", inputs: [] });
-      }}>
-      <option value="">{copy.temporary}</option>
-      {projects.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-    </select></label>
+        onChange({ projectId: projectId || null, workDir: "", inputs: [] });
+      }} options={[{ value: "", label: copy.temporary }, ...projects.map(({ id, name }) => ({ value: id, label: name }))]} />
     {value.projectId && <button type="button" className="artifact-action" disabled={busy} aria-expanded={choosing}
       onClick={() => setChoosing(!choosing)}>{copy.directory} · {value.workDir || copy.root}</button>}
     {value.projectId && choosing && <DirectoryTree key={value.projectId} api={api} copy={copy} project={value.projectId} root=""
@@ -59,6 +57,7 @@ function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave, pr
   const [kind, setKind] = useState("cron");
   const [script, setScript] = useState(false);
   const [files, setFiles] = useState(null);
+  const [scriptInput, setScriptInput] = useState("");
   const [execution, setExecution] = useState({
     projectId: draftInput?.projectId ?? null, workDir: "", inputs: draftInput ? [draftInput] : [],
   });
@@ -72,8 +71,10 @@ function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave, pr
     return () => controller.abort();
   }, [api, script]);
   const clientZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const selectedFile = files?.includes(scriptInput) ? scriptInput : "";
   function submit(event) {
     event.preventDefault();
+    if (busy || (script && !selectedFile)) return;
     const data = Object.fromEntries(new FormData(event.currentTarget));
     if (kind === "once") {
       const instant = new Date(data.fireAt);
@@ -90,39 +91,29 @@ function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave, pr
   }
   return (
     <form className="automation-form" onSubmit={submit}>
-      {capabilities?.scripts.includes("text-summary") && <label>{skillCopy.automationAction}
-        <select value={script ? "text-summary" : ""} onChange={(event) => setScript(Boolean(event.target.value))}>
-          <option value="">{skillCopy.briefing}</option><option value="text-summary">{skillCopy.textSummary}</option>
-        </select>
-      </label>}
+      {capabilities?.scripts.includes("text-summary") && <WorkbenchPickerField label={skillCopy.automationAction}
+        value={script ? "text-summary" : ""} onChange={(value) => { setScript(Boolean(value)); setScriptInput(""); }}
+        options={[{ value: "", label: skillCopy.briefing }, { value: "text-summary", label: skillCopy.textSummary }]} />}
       <label>{copy.name}<input key={String(script)} type="text" name="title" required maxLength={100}
         defaultValue={script ? skillCopy.textSummary : copy.briefing} /></label>
-      {script ? <label className="automation-wide">{skillCopy.scriptInput}
-        <select name="scriptInput" required defaultValue="">
-          <option value="">{files?.length === 0 ? skillCopy.noFiles : skillCopy.selectFile}</option>
-          {files?.map((name) => <option key={name}>{name}</option>)}
-        </select>
-      </label> : <>
+      {script ? <WorkbenchPickerField className="automation-wide" label={skillCopy.scriptInput}
+        name="scriptInput" value={selectedFile} onChange={setScriptInput} options={[
+          { value: "", label: files?.length === 0 ? skillCopy.noFiles : skillCopy.selectFile, disabled: true },
+          ...(files ?? []).map((name) => ({ value: name, label: name })),
+        ]} /> : <>
         <label className="automation-wide">{execution.projectId || execution.inputs.length ? executionCopy[locale].objective : copy.topic}
           <textarea name="topic" maxLength={1000} rows={2} /></label>
-        <label>{copy.model}
-          <select name="model" key={capabilities?.modelOptions?.defaultModel} defaultValue={
+        <WorkbenchPickerField label={copy.model} name="model" key={capabilities?.modelOptions?.defaultModel} defaultValue={
             models.find(([id, , configured]) => configured && id === capabilities?.modelOptions?.defaultModel)?.[0] ??
-              models.find(([, , configured]) => configured)?.[0]}>
-            {models.map(([id, name, configured]) => <option value={id} key={id} disabled={!configured}>{name}
-              {!configured && ` · ${translations[locale].modelNotConfigured}`}</option>)}
-          </select>
-        </label>
-        {capabilities?.skills.some(({ enabled }) => enabled) && <label>{skillCopy.selectSkill}
-          <select name="skillVersionId"><SkillOptions skills={capabilities.skills} copy={skillCopy} /></select>
-        </label>}
+              models.find(([, , configured]) => configured)?.[0]}
+          options={models.map(([value, label, configured]) => ({ value, label, disabled: !configured,
+            detail: configured ? undefined : translations[locale].modelNotConfigured }))} />
+        {capabilities?.skills.some(({ enabled }) => enabled) && <WorkbenchPickerField label={skillCopy.selectSkill}
+          name="skillVersionId" options={skillOptions(capabilities.skills, skillCopy)} />}
       </>}
       {!script && projects && <TaskExecution {...{ projects, locale, api, busy }} value={execution} onChange={setExecution} />}
-      <label>{copy.cadence}
-        <select name="kind" value={kind} onChange={(event) => setKind(event.target.value)}>
-          {Object.entries(copy.kind).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
-        </select>
-      </label>
+      <WorkbenchPickerField label={copy.cadence} name="kind" value={kind} onChange={setKind}
+        options={Object.entries(copy.kind).map(([value, label]) => ({ value, label }))} />
       {kind === "cron" && (
         <>
           <label>{copy.cron}<input name="cron" required maxLength={100} defaultValue="0 9 * * *" /></label>
@@ -130,7 +121,7 @@ function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave, pr
         </>
       )}
       {kind === "once" && <label>{copy.time} ({clientZone})<input name="fireAt" type="datetime-local" required /></label>}
-      <button className="automation-primary" type="submit" disabled={busy || (script ? !files?.length : !models.some(([, , configured]) => configured))}>{copy.save}</button>
+      <button className="automation-primary" type="submit" disabled={busy || (script ? !selectedFile : !models.some(([, , configured]) => configured))}>{copy.save}</button>
     </form>
   );
 }
