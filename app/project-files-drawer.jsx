@@ -1,20 +1,21 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Download, FileText, Folder, PanelRightClose, Plus, Search, Upload, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, Download, FileText, Folder, History, PanelRightClose, Plus, Search, Upload, X } from "lucide-react";
 import { ArtifactPreview, FilePreview } from "./artifacts.jsx";
+import WorkbenchPicker from "./workbench-picker.jsx";
 
 export const executionCopy = {
   "zh-CN": {
     panel: "文件与产物", files: "文件", artifacts: "产物", close: "收起边栏", back: "返回列表",
     directory: "工作目录", root: "项目根目录", temporary: "本轮使用临时目录", inside: "浏览目录",
     choose: "设为工作目录", browse: "选择工作目录", shared: "共享版本", draft: "当前工作副本",
-    diff: "审阅变更", empty: "此目录没有可浏览的文件。", latest: "最近一轮", chat: "会话历史",
+    diff: "审阅变更", empty: "此目录没有可浏览的文件。", artifactScope: "产物范围", latest: "最近一轮", chat: "会话历史",
     project: "项目历史", workspace: "工作区产物", noArtifacts: "暂无已发布产物。",
     busy: "运行中，等待文件更新。", loading: "正在加载…", failed: "无法访问此文件或目录。",
     fileTooLarge: "文件超过 256 KiB 的预览上限。",
     workDirectoryMissing: "工作目录不存在，或包含不支持的文件链接。", invalidProjectPath: "请选择项目内的相对目录。",
-    addFile: "添加文件", addArtifact: "添加产物", addExistingArtifact: "添加已有产物", uploadFiles: "上传图片或文件",
+    inputs: "输入产物", addFile: "添加文件", addArtifact: "添加产物", addExistingArtifact: "添加已有产物", uploadFiles: "上传图片或文件",
     backToAdd: "返回添加菜单", searchArtifacts: "搜索产物文件名", noMatches: "没有匹配的产物。",
     remove: "移除", download: "下载",
     waitingApproval: "等待人工确认", resuming: "正在恢复执行", approvalOutcomeUnknown: "工具结果未知，需要人工核对",
@@ -25,12 +26,12 @@ export const executionCopy = {
     panel: "Files and artifacts", files: "Files", artifacts: "Artifacts", close: "Collapse sidebar", back: "Back to list",
     directory: "Working directory", root: "Project root", temporary: "This run uses a temporary directory", inside: "Browsing",
     choose: "Use as working directory", browse: "Choose working directory", shared: "Shared version", draft: "Current worktree",
-    diff: "Review changes", empty: "There are no browsable files in this directory.", latest: "Latest run", chat: "Chat history",
+    diff: "Review changes", empty: "There are no browsable files in this directory.", artifactScope: "Artifact scope", latest: "Latest run", chat: "Chat history",
     project: "Project history", workspace: "Workspace artifacts", noArtifacts: "No published artifacts yet.",
     busy: "Waiting for the running task to release its files.", loading: "Loading…", failed: "This file or directory is unavailable.",
     fileTooLarge: "The file exceeds the 256 KiB preview limit.",
     workDirectoryMissing: "The working directory is missing or contains unsupported file links.", invalidProjectPath: "Choose a path inside the project.",
-    addFile: "Add files", addArtifact: "Add artifact", addExistingArtifact: "Add existing artifact", uploadFiles: "Upload images or files",
+    inputs: "Input artifacts", addFile: "Add files", addArtifact: "Add artifact", addExistingArtifact: "Add existing artifact", uploadFiles: "Upload images or files",
     backToAdd: "Back to add menu", searchArtifacts: "Search artifact filenames", noMatches: "No matching artifacts.",
     remove: "Remove", download: "Download",
     waitingApproval: "Waiting for approval", resuming: "Resuming execution", approvalOutcomeUnknown: "Tool result is unknown. Review required.",
@@ -148,7 +149,7 @@ export function AddArtifact({ api, locale, project, value, onChange, disabled, c
       popoverTarget={id} aria-expanded={open} aria-label={label} title={label} disabled={disabled || (full && !onFiles)}>
       <Plus size={compact ? 20 : 16} aria-hidden="true" />{!compact && label}
     </button>
-    <div ref={panel} id={id} popover="auto" className={picking ? "artifact-picker" : "artifact-picker artifact-picker-menu"}
+    <div ref={panel} id={id} popover="auto" className={`workbench-popover artifact-picker${picking ? "" : " artifact-picker-menu"}`}
       role="group" aria-label={label}
       onToggle={(event) => {
         setOpen(event.newState === "open");
@@ -265,10 +266,9 @@ export function ProjectFilesDrawer({ api, locale, project, chat, runPath, choosi
     return () => window.removeEventListener("keydown", escape);
   }, [selection, setSelection, onClose, shownTab]);
   useEffect(() => {
-    if (!window.matchMedia("(max-width: 900px)").matches) return;
     const previous = document.activeElement;
-    panel.current?.querySelector(".drawer-top button")?.focus();
-    return () => { if (previous?.isConnected) previous.focus(); };
+    panel.current?.querySelector(".drawer-top button")?.focus({ preventScroll: true });
+    return () => { if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
   return <>
     <button type="button" className="drawer-backdrop" tabIndex={-1} aria-hidden="true" onClick={onClose} />
@@ -313,10 +313,11 @@ export function ProjectFilesDrawer({ api, locale, project, chat, runPath, choosi
         </> : <p>{copy.temporary}</p>)}
         {shownTab === "artifacts" && (selection?.id ? <ArtifactPreview key={selection.id} id={selection.id}
           api={api} locale={locale} onUse={onUse} markdownComponents={markdownComponents} /> : <>
-          <select aria-label={copy.artifacts} value={artifactScope} onChange={(event) => setScope(event.target.value)}>
-            {chat && <><option value="latest">{copy.latest}</option><option value="chat">{copy.chat}</option></>}
-            <option value="catalog">{project ? copy.project : copy.workspace}</option>
-          </select>
+          <WorkbenchPicker label={copy.artifactScope} value={artifactScope} onChange={setScope}
+            icon={<History size={15} aria-hidden="true" />} options={[
+              ...(chat ? [{ value: "latest", label: copy.latest }, { value: "chat", label: copy.chat }] : []),
+              { value: "catalog", label: project ? copy.project : copy.workspace },
+            ]} />
           <Published {...{ api, locale, generation }} scope={artifactScope} project={project?.id} runs={chat?.runs ?? []}
             onArtifact={(id) => setSelection({ id })} />
         </>)}

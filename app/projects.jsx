@@ -5,6 +5,7 @@ import {
   ArrowLeft, ArrowUpRight, ChevronRight, FileText, Folder, FolderOpen, GitBranch, MessageCircle, Package, Plus, Search, X,
 } from "lucide-react";
 import { ArtifactCards } from "./artifacts.jsx";
+import WorkbenchPicker from "./workbench-picker.jsx";
 
 export const projectCopy = {
   "zh-CN": {
@@ -298,17 +299,14 @@ function ProjectDetail({ summary, api, currentChat, locale, onChat, onNew, onArt
         ? <ArtifactCards artifacts={project.artifacts} locale={locale} onPreview={onArtifact} />
         : <p className="project-empty">{copy.emptyArtifacts}</p>)}
       {project && tab === "files" && <>
-        {project.git && (project.chats.length > 0 || openedFromChat) && <label className="project-version">
-          <GitBranch size={17} /><span>{copy.fileVersion}</span>
-          <select value={session} onChange={(event) => setSession(event.target.value)}>
-            <option value="">{copy.shared}</option>
-            <optgroup label={copy.draft}>
-              {project.chats.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
-              {openedFromChat && !project.chats.some(({ id }) => id === currentChat.id) &&
-                <option value={currentChat.id}>{currentChat.title}</option>}
-            </optgroup>
-          </select>
-        </label>}
+        {project.git && (project.chats.length > 0 || openedFromChat) && <div className="project-version">
+          <span>{copy.fileVersion}</span>
+          <WorkbenchPicker label={copy.fileVersion} value={session} onChange={setSession} icon={<GitBranch size={15} aria-hidden="true" />}
+            options={[{ value: "", label: copy.shared }, ...project.chats.map(({ id, title }) => ({ value: id, label: title, detail: copy.draft })),
+              ...(openedFromChat && !project.chats.some(({ id }) => id === currentChat.id)
+                ? [{ value: currentChat.id, label: currentChat.title, detail: copy.draft }] : []),
+            ]} />
+        </div>}
         <ProjectFileBrowser key={session} api={api} copy={copy} project={project} session={session}
           reloadShared={() => setRevision((value) => value + 1)} />
       </>}

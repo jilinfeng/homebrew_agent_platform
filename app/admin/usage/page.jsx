@@ -8,6 +8,7 @@ import { usageBudget, usageFilters, usageKinds, usageReport } from "../../../src
 import { models } from "../../../src/agent-runtime/model-options.js";
 import { budgetErrors } from "../../../src/usage/limits.js";
 import { RequestError } from "../../../src/workbench/request.js";
+import { WorkbenchPickerField } from "../../workbench-picker.jsx";
 import { AdminShell, BackLink, InvalidFilters, PageHeader, Pagination, Timestamp, url } from "../components.jsx";
 import { BudgetForm } from "./budget-form.jsx";
 
@@ -22,12 +23,10 @@ function UsageFilters({ filters, budget }) {
     <label>工作区 ID<input name="workspace" defaultValue={filters.workspace ?? ""} placeholder="全部工作区" maxLength={36} /></label>
     <label>运行 ID<input name="run" defaultValue={filters.run ?? ""} placeholder="全部运行" maxLength={36} /></label>
     <label>月份<input type="month" name="month" defaultValue={filters.month ?? (filters.run ? "" : budget.month)} /></label>
-    <label>运行类型<select name="kind" defaultValue={filters.kind ?? ""}><option value="">全部</option>
-      {Object.entries(usageKinds).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-    </select></label>
-    <label>模型<select name="model" defaultValue={filters.model ?? ""}><option value="">全部</option>
-      {models.map((id) => <option key={id} value={id}>{modelNames[id]}</option>)}
-    </select></label>
+    <WorkbenchPickerField label="运行类型" name="kind" defaultValue={filters.kind ?? ""}
+      options={[{ value: "", label: "全部" }, ...Object.entries(usageKinds).map(([value, label]) => ({ value, label }))]} />
+    <WorkbenchPickerField label="模型" name="model" defaultValue={filters.model ?? ""}
+      options={[{ value: "", label: "全部" }, ...models.map((value) => ({ value, label: modelNames[value] }))]} />
     <button className="admin-primary" type="submit"><Search size={16} />查询</button>
   </form>;
 }
