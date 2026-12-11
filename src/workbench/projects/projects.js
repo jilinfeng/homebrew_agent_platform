@@ -179,6 +179,7 @@ export async function projectFile(workspaceId, id, path, session, input) {
     if (project.git) await recoverDraft(project, session, await index(project, session));
     const folder = project.git ? join(sessionDir(project, session), "files") : join(projectRoot(project), "files");
     if (input === undefined) return { content: await readProjectText(folder, path) };
+    await projectLock(client, id);
     await writeProjectText(folder, path, input.content);
     return { ok: true };
   });
@@ -234,6 +235,8 @@ export async function projectMerge(workspaceId, id, session, action, input) {
     if (!project.git) throw new RequestError("invalidProject", 400);
     await projectSession(client, project, session);
     await sessionLock(client, session);
+    const { rowCount: pending } = await client.query("SELECT FROM p1_runs WHERE session_id=$1 AND status='running' AND approval IS NOT NULL", [session]);
+    if (pending) throw new RequestError("busy", 409);
     await projectLock(client, id);
     const location = await index(project, session);
     await recoverDraft(project, session, location);

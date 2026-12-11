@@ -29,7 +29,7 @@ PROBE = "/opt/workbench/verify.mjs"
 CHAT = "/opt/workbench/chat.mjs"
 TOKEN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json")
 CHAT_TOKEN = re.compile(r"([0-9a-f]{32})\.([0-9a-f]{32})\.json")
-CHAT_PROTOCOL = 1
+CHAT_PROTOCOL = 2
 CHAT_MAX = 2 * 1024 * 1024
 BASE_ENV = {key: os.environ[key] for key in ("PATH", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if key in os.environ}
 BASE_ENV["P3_RUNNER_IMAGE"] = os.environ.get("P3_RUNNER_IMAGE", "agent-workbench-sandbox:p3")
@@ -52,8 +52,13 @@ def launch_args(token, input_dir, file, args, runtime, baseline=False, outside="
         env["P5_RUN_OUTPUT"] = str(output)
         if work:
             env["P5_RUN_WORK"] = str(work)
-        sandbox_args = ["--bind", "/run-work", "/work"] if work else ["--tmpfs", "/work"]
-        sandbox_args += ["--bind", "/run-output", "/output", "--", "/usr/local/bin/node", file]
+        # Private subdirectories on the run's size- and inode-limited filesystem
+        # survive releasing a container while its owner reviews a tool call.
+        for subdir in ("files", "tmp", "output"):
+            (output / subdir).mkdir(mode=0o700, exist_ok=True)
+        sandbox_args = ["--bind", "/run-work" if work else "/run-output/files", "/work",
+                        "--bind", "/run-output/tmp", "/tmp"]
+        sandbox_args += ["--bind", "/run-output/output", "/output", "--", "/usr/local/bin/node", file]
         service = "chat"
     else:
         sandbox_args = [file] if baseline else ["--", "/usr/local/bin/node", file]
@@ -299,9 +304,11 @@ def handle_chat(run, request, response, sessions, closed, staging):
             sessions.pop(run, None)
             answer = {"status": "closed"}
             return
+        if operation == "resume":
+            closed.pop(run, None)
         if run in closed:
             return
-        if operation == "start":
+        if operation in ("start", "resume"):
             if run not in sessions:
                 payload = data["payload"]
                 output = staging.prepare(payload["tenant"], payload["workspace"], run_id)
@@ -319,7 +326,7 @@ def handle_chat(run, request, response, sessions, closed, staging):
                     raise RuntimeError("Unexpected sandbox startup response")
             answer = {"status": "ready"}
             return
-        if operation not in ("read", "write", "edit", "bash", "import", "export") or run not in sessions:
+        if operation not in ("read", "write", "edit", "bash", "import", "export", "inspect", "fingerprint") or run not in sessions:
             return
         process, _ = sessions[run]
         payload = {**data["payload"], "operation": operation}
@@ -402,6 +409,7 @@ def verify_chat(staging):
             ({"operation": "write", "name": "probe.txt", "content": "old"}, {"status": "ok"}),
             ({"operation": "edit", "name": "probe.txt", "oldText": "old", "newText": "new"}, {"status": "ok"}),
             ({"operation": "read", "name": "probe.txt"}, {"status": "ok", "content": "new"}),
+            ({"operation": "inspect", "name": "probe.txt"}, {"status": "ok", "content": "new"}),
         ):
             process.stdin.write(json.dumps(op).encode() + b"\n")
             process.stdin.flush()

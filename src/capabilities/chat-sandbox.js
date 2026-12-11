@@ -9,7 +9,7 @@ import { getArtifact, readArtifact } from "../workbench/artifacts/artifacts.js";
 import { stageChatFile, stagedChatFile } from "../workbench/artifacts/chat-staging.js";
 import { listFiles, saveWorkspaceFile, workspaceFileSnapshot } from "../workbench/workspaces/files.js";
 
-const protocol = 1;
+const protocol = 2;
 const maxMessage = 2 * 1024 * 1024;
 const name = Type.String({ minLength: 1, maxLength: 120 });
 const path = Type.String({ minLength: 1, maxLength: 512 });
@@ -84,8 +84,7 @@ export async function cleanupChatSandbox({ id, tenant_id: tenant, workspace_id: 
   }
 }
 
-export function chatSandboxTools({ run, client, signal, onQueue, prepareWork }) {
-  const imported = new Map();
+export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, imported = new Map(), review = {} }) {
   let ready = false;
   let unusable = false;
   let tail = Promise.resolve();
@@ -123,7 +122,7 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork }) 
       const work = await prepareWork?.();
       const scope = { tenant: run.tenant_id, workspace: run.workspace_id, session: run.session_id,
         project: run.project_id, git: work?.git };
-      if ((await exchange(run.id, "start", scope, signal)).status !== "ready") throw new Error("Sandbox failed to start");
+      if ((await exchange(run.id, run.approval ? "resume" : "start", scope, signal)).status !== "ready") throw new Error("Sandbox failed to start");
       ready = true;
       if (queued) await onQueue("active");
     } catch {
@@ -150,6 +149,11 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork }) 
     return result;
   }
 
+  review.start = start;
+  review.inspect = (name) => action("inspect", { name }).then((result) => result.content);
+  review.fingerprint = () => action("fingerprint", {}).then((result) => result.version);
+  review.export = (name) => action("export", { name }).then((result) => result.content);
+
   function tool(toolName, description, properties, execute) {
     return {
       name: toolName, label: toolName, description,
@@ -171,12 +175,12 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork }) 
     tool("read", "Read UTF-8 text from a relative workspace path, /tmp or /output.", { name: path },
       async (args) => (await action("read", args)).content),
     tool("write", "Write UTF-8 text in /work, /tmp or /output. Project working files in /work persist across turns.",
-      { name: path, content }, async (args) => { await action("write", args); return args.name; }),
+      { name: path, content }, async (args) => { await action("write", { ...args, expected: review.expected }); return args.name; }),
     tool("edit", "Replace exactly one occurrence of text in this chat run's file.", { name: path, oldText: content, newText: content },
-      async (args) => { await action("edit", args); return args.name; }),
+      async (args) => { await action("edit", { ...args, expected: review.expected }); return args.name; }),
     tool("bash", "Execute Bash in this chat run's offline sandbox and return bounded output and an exit code.",
       { command: Type.String({ minLength: 1, maxLength: 8192 }) }, async (args) => {
-        const { stdout, stderr, exitCode, timedOut } = await action("bash", args);
+        const { stdout, stderr, exitCode, timedOut } = await action("bash", { ...args, expected: review.expected });
         return JSON.stringify({ stdout, stderr, exitCode, timedOut });
       }),
     tool("list_workspace_files", "List text files available for explicit import.", {}, async () => JSON.stringify(await listFiles(workspace))),
@@ -199,6 +203,7 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork }) 
     ...(run.workspace_writes ? [tool("save_workspace_file", "Save a run file in the workspace only when explicitly requested. Existing files must first be imported.",
       { path, name }, async ({ path, name }) => {
         const { content } = await action("export", { name: path });
+        if (review.expectedContent !== undefined && content !== review.expectedContent) throw new RequestError("approvalChanged", 409);
         const version = await saveWorkspaceFile(workspace, name, content, {
           expectedVersion: imported.get(name) ?? null, client, authorize,
         });

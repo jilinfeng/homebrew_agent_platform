@@ -48,7 +48,7 @@ async function sandboxMounts(run) {
 
 async function presentOutput(run, path) {
   const output = (await sandboxMounts(run).catch(() => [])).find(({ Destination }) => Destination === "/run-output");
-  return output && await stat(join(output.Source, path)).catch(() => null);
+  return output && await stat(join(output.Source, "output", path)).catch(() => null);
 }
 
 async function childPid(run) {

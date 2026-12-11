@@ -14,6 +14,7 @@ import { capabilityCopy } from "./capability-copy.js";
 import { automationCopy } from "./automation-copy.js";
 import { clientUUID } from "./client-uuid.js";
 import MembersDialog, { memberCopy } from "./members.jsx";
+import { ToolApproval } from "./tool-approval.jsx";
 import { ArtifactCards, ArtifactDialog } from "./artifacts.jsx";
 import { defaultThinkingLevels, thinkingLevels } from "../src/agent-runtime/model-options.js";
 import Projects, { projectCopy } from "./projects.jsx";
@@ -569,6 +570,8 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
           runs: chat.runs.map((run) => run.id === id && seq > run.seq
             ? { ...run, seq, answer: run.answer + (event.delta ?? ""),
               thinking: (run.thinking ?? "") + (event.thinkingDelta ?? ""), status: event.status || run.status,
+              approvalDecision: event.approval ? null : event.approvalDecision ?? run.approvalDecision,
+              approval: event.approval === undefined ? run.approval : event.approval,
               error: event.error, sandboxState: event.sandboxState ?? run.sandboxState,
               artifacts: event.artifacts ?? run.artifacts, usage: event.usage ?? run.usage }
             : run),
@@ -786,12 +789,15 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
                         <div className="assistant-content">
                           {run.thinking && <ThinkingPanel run={run} active={activeStatuses.includes(run.status)} copy={copy} />}
                           {run.answer && <div className="assistant-answer"><ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{run.answer}</ReactMarkdown></div>}
-                          {!run.answer && !run.thinking && activeStatuses.includes(run.status) && <span className="generating-label" role="status">{copy.generating}</span>}
+                          {!run.approval && !run.answer && !run.thinking && activeStatuses.includes(run.status) && <span className="generating-label" role="status">{copy.generating}</span>}
                           {run.artifacts?.length > 0 && <ArtifactCards artifacts={run.artifacts} locale={locale} onPreview={setArtifactId} />}
                           {run.usage && <TurnUsage usage={run.usage} locale={locale} copy={copy} />}
                         </div>
                       </div>
                     )}
+                    {run.approval && activeStatuses.includes(run.status) && <ToolApproval key={run.approval.id}
+                      approval={run.approval} decision={run.approvalDecision} canDecide={run.canDecide} locale={locale}
+                      decide={(id, decision) => api(`/api/workbench/runs/${run.id}/approval`, { data: { id, decision } })} />}
                     {activeStatuses.includes(run.status) && ["queued", "limited"].includes(run.sandboxState) &&
                       <p className="chat-notice" role="status">{statusLabel(copy, run.sandboxState === "queued" ? "chatSandboxQueued" : "chatSandboxQuotaExceeded")}</p>}
                     {run.error && <p className="chat-notice" role="status">{skillCopy.errors[run.error] || statusLabel(copy, run.error)}</p>}

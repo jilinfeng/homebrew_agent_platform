@@ -3,7 +3,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createWorker } from "../agent-runtime/pi-session.js";
 import { workspaceModel } from "../agent-runtime/model-credentials.js";
-import { collectTurnUsage } from "../agent-runtime/turn-usage.js";
+import { collectTurnUsage, combineTurnUsage } from "../agent-runtime/turn-usage.js";
 import { workbenchPrompt } from "../workbench/chat/prompt.js";
 import { liveWebTools, readWebSources, webSourcesMarkdown } from "../agent-runtime/web/live-web.js";
 import { dailyBriefingInstructions } from "../automations/briefing.js";
@@ -11,7 +11,8 @@ import { startAutomationWorker } from "../automations/worker.js";
 import { activeStatuses, appendRunEvent } from "../workbench/chat/chats.js";
 import { RequestError } from "../workbench/request.js";
 import { database, scopedLockedConnection, transaction, withDatabaseScope } from "../database/client.js";
-import { workspaceTools } from "../workbench/workspaces/files.js";
+import { clearApproval, completeToolBatch, consumeApproval, pendingToolBatch, reviewAction, storeApproval } from "./tool-approval.js";
+import { saveWorkspaceFile, workspaceTools } from "../workbench/workspaces/files.js";
 import { artifactTool, clearInterruptedArtifacts, commitArtifacts, stageArtifact } from "../workbench/artifacts/artifacts.js";
 import { checkRunTools, runCapabilities } from "../capabilities/run-capabilities.js";
 import { chatSandboxEnabled, chatSandboxTools, cleanupChatSandbox, closeChatSandbox } from "../capabilities/chat-sandbox.js";
@@ -102,7 +103,26 @@ async function runJob(lock, run) {
     }
     return;
   }
-  if (run.status === "running") {
+  const checkpoint = run.approval;
+  if (checkpoint) {
+    let error;
+    if (run.approval_executing) error = "approvalOutcomeUnknown";
+    else if (run.cancel_requested || !run.allowed) error = "stopped";
+    else if (run.approval_decision === "reject") error = "approvalRejected";
+    else if (Date.parse(checkpoint.expiresAt) <= Date.now()) error = "approvalExpired";
+    if (error) {
+      await transaction(client, async (connection) => {
+        await connection.query("UPDATE p1_runs SET approval=NULL, approval_decision=NULL, approval_executing=false WHERE id=$1", [run.id]);
+        await connection.query("DELETE FROM p5_chat_artifact_staging WHERE run_id=$1", [run.id]);
+        await terminal(connection, run.id, error === "approvalOutcomeUnknown" ? "failed" : "cancelled", error, checkpoint.saved.usage);
+      });
+      await cleanHostStaging(run, checkpoint.saved.sandbox);
+      await rm(join(root, "pi", run.workspace_id, run.session_id, run.id), { recursive: true, force: true });
+      return;
+    }
+    if (!run.approval_decision || stopping.signal.aborted) return;
+  }
+  if (run.status === "running" && !checkpoint) {
     const files = await stagedChatFiles(client, run.id);
     if (files.length && !stopping.signal.aborted) {
       await publishReply(client, run, { files, expiresAt: +files[0].staged_at + artifactRecoveryWindow });
@@ -114,7 +134,7 @@ async function runJob(lock, run) {
     await cleanHostStaging(run, closed);
   }
   if (run.cancel_requested || !run.allowed) return terminal(client, run.id, "cancelled", "stopped");
-  if (run.status === "running" || stopping.signal.aborted) {
+  if ((run.status === "running" && !checkpoint) || stopping.signal.aborted) {
     return terminal(client, run.id, "failed", "interrupted");
   }
   const started = await appendRunEvent(client, run.id, { status: "running" }, {
@@ -142,11 +162,12 @@ async function runJob(lock, run) {
   const fetched = new Map();
   const usage = collectTurnUsage();
   const startedAt = performance.now();
+  const turnUsage = () => combineTurnUsage(checkpoint?.saved.usage, usage.finish(Math.round(performance.now() - startedAt)));
   const onDisconnect = () => abort.abort("interrupted");
   lock.on("error", onDisconnect);
   const stopSession = () => { void session?.abort().catch(() => {}); };
   signal.addEventListener("abort", stopSession, { once: true });
-  const timer = setTimeout(() => abort.abort("timeout"), 180000);
+  const timer = setTimeout(() => abort.abort("timeout"), Math.max(1, 180000 - (checkpoint?.saved.usage?.durationMs ?? 0)));
 
   function flush() {
     if ((!pending && !pendingThinking) || writeError) return;
@@ -176,10 +197,19 @@ async function runJob(lock, run) {
     }).finally(() => { flushing = false; });
   }, 200);
 
+  let paused = false;
+  let executing = false;
+  let approvalCompleted = false;
   let failure;
   try {
     let sessionFile;
-    if (previous) {
+    if (checkpoint) {
+      await mkdir(sessionDir, { recursive: true, mode: 0o700 });
+      sessionFile = join(sessionDir, checkpoint.id + ".jsonl");
+      await copyFile(join(runDir, checkpoint.id + ".jsonl"), sessionFile);
+      for (const file of checkpoint.saved.artifacts) stageArtifact(artifacts, file, file.id);
+      for (const [url, source] of checkpoint.saved.sources) fetched.set(url, source);
+    } else if (previous) {
       await mkdir(sessionDir, { recursive: true, mode: 0o700 });
       sessionFile = join(sessionDir, basename(previous));
       await copyFile(previous, sessionFile);
@@ -189,11 +219,51 @@ async function runJob(lock, run) {
     const capabilities = await runCapabilities(run.workspace_id, run.prompt, run.skill_version_id);
     const sandbox = chatSandboxEnabled();
     if (run.project_id && !sandbox) throw new RequestError("chatSandboxUnavailable", 503);
+    const review = {};
+    const imported = new Map(checkpoint?.saved.imported);
+    if (checkpoint && checkpoint.saved.sandbox !== sandbox) throw new RequestError("approvalChanged", 409);
+    const save = (workspace, name, content) => saveWorkspaceFile(workspace, name, content, {
+      expectedVersion: review.expected, client,
+      authorize: async (connection) => {
+        signal.throwIfAborted();
+        const { rows: [state] } = await connection.query(`
+          SELECT NOT cancel_requested AND workbench_scope.run_allowed(actor_id) AS allowed
+          FROM p1_runs WHERE id=$1 AND status='running'`, [run.id]);
+        if (!state?.allowed) throw new RequestError("stopped", 403);
+      },
+    });
     const fileTools = sandbox ? chatSandboxTools({
-      run, client, signal,
+      run, client, signal, review, imported,
       prepareWork: () => prepareProjectWork(client, run),
       onQueue: (sandboxState) => appendRunEvent(client, run.id, { sandboxState }, { requireActiveActor: true }),
-    }) : [...workspaceTools(run.workspace_id), artifactTool(artifacts, signal)];
+    }) : [...workspaceTools(run.workspace_id, save), artifactTool(artifacts, signal)];
+    const original = new Map();
+    for (const tool of fileTools) {
+      const execute = tool.execute.bind(tool);
+      original.set(tool.name, execute);
+      tool.execute = async (callId, args, ...rest) => {
+        signal.throwIfAborted();
+        const target = await reviewAction(run, tool.name, args, review);
+        if (tool.name === "save_workspace_file" && target.baseline !== (imported.get(args.name) ?? null)) {
+          throw new RequestError("workspaceFileConflict", 409);
+        }
+        if (!target) return execute(callId, args, ...rest);
+        // A create-only write cannot replace a file that appeared after inspection.
+        if (target.baseline === null && tool.name !== "bash" && tool.name !== "edit") {
+          review.expected = null;
+          try { return await execute(callId, args, ...rest); }
+          finally { delete review.expected; }
+        }
+        await io;
+        await flush();
+        await storeApproval({ client, run, runDir, manager, tool: tool.name, args, callId, target,
+          saved: { usage: turnUsage(), imported: [...imported], sources: [...fetched], sandbox,
+            artifacts: [...artifacts.values()].map(({ id, name, bytes }) => ({ id, name, content: bytes.toString("utf8") })) } });
+        paused = true;
+        abort.abort("waitingApproval");
+        throw new Error("Waiting for human approval");
+      };
+    }
     const tools = [...fileTools, ...capabilities.tools];
     const extensionTools = [...web.extensionTools, ...capabilities.extensionTools];
     const briefing = /简报|\bbriefing\b/iu.test(run.prompt)
@@ -214,6 +284,7 @@ async function runJob(lock, run) {
       SELECT prompt, answer FROM p1_runs WHERE session_id = $1 AND status = 'completed'
       ORDER BY created_at, id`, [run.session_id])).rows;
     ({ session, manager } = await worker.openSession(sessionFile, previousTurns));
+    session.agent.toolExecution = "sequential";
     checkRunTools(session, [...tools.map(({ name }) => name), ...extensionTools], capabilities.mcpNames);
     if (sandbox && fileTools.some((tool) => session.getToolDefinition(tool.name) !== tool)) {
       throw new Error("Unexpected implementation of sandbox tools");
@@ -238,7 +309,51 @@ async function runJob(lock, run) {
       if (event.type === "compaction_end" && event.result) usage.add(event.result.usage);
       readWebSources(fetched, event);
     });
-    await session.prompt(run.prompt, { expandPromptTemplates: false });
+    if (checkpoint) {
+      const { tool, args, callId } = checkpoint;
+      const execute = original.get(tool);
+      if (!execute) throw new RequestError("approvalChanged", 409);
+      const batch = pendingToolBatch(session, checkpoint);
+      const applyDecision = async () => {
+        const target = await reviewAction(run, tool, args, review);
+        if (!target) throw new RequestError("approvalChanged", 409);
+        if (target.baseline !== checkpoint.saved.baseline ||
+            (tool === "save_workspace_file" && target.content !== checkpoint.content)) {
+          await storeApproval({ client, run, runDir, manager, tool, args, callId, target,
+            saved: { ...checkpoint.saved, usage: turnUsage() } });
+          paused = true;
+          return;
+        }
+        if (!await consumeApproval(client, run)) throw new RequestError("approvalUnavailable", 409);
+        executing = true;
+        review.expected = target.baseline;
+        if (tool === "save_workspace_file") {
+          imported.set(args.name, target.baseline);
+          review.expectedContent = target.content;
+        }
+        const result = await execute(callId, args, signal);
+        delete review.expected;
+        delete review.expectedContent;
+        completeToolBatch(session, manager, checkpoint, batch, result);
+        await clearApproval(client, run, "executed");
+        executing = false;
+        approvalCompleted = true;
+        await rm(join(runDir, checkpoint.id + ".jsonl"), { force: true });
+      };
+      if (run.project_id && ["write", "edit", "bash"].includes(tool)) {
+        // Reserve the sandbox before locking the project. Its admission can wait.
+        await review.start();
+        const key = [run.project_id];
+        await client.query("SELECT pg_advisory_lock(hashtextextended($1, 5158))", key);
+        try { await applyDecision(); }
+        finally { await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 5158))", key); }
+      } else {
+        await applyDecision();
+      }
+      if (!paused) await session.agent.continue();
+    } else {
+      await session.prompt(run.prompt, { expandPromptTemplates: false });
+    }
     await session.waitForIdle();
     if (stopReason !== "stop") failure = "incomplete";
   } catch (error) {
@@ -254,22 +369,31 @@ async function runJob(lock, run) {
   }
 
   await io;
+  if (paused) {
+    await closeChatSandbox(client, run.id);
+    return;
+  }
   if (writeError) throw writeError;
   if (!signal.aborted) await flush();
   failure = signal.aborted ? signal.reason : failure;
   if (!failure && !manager?.getSessionFile()) failure = "incomplete";
-  const stats = usage.finish(Math.round(performance.now() - startedAt));
+  const stats = turnUsage();
   if (failure) {
     const closed = await closeChatSandbox(client, run.id);
-    if (stopping.signal.aborted && (await stagedChatFiles(client, run.id)).length) {
+    if (stopping.signal.aborted && checkpoint && !executing && !approvalCompleted) {
+      return;
+    }
+    if (stopping.signal.aborted && !executing && (await stagedChatFiles(client, run.id)).length) {
       // A replacement Worker can finish publishing without replaying this turn.
       return;
     }
     await transaction(client, async (connection) => {
       await connection.query("DELETE FROM p5_chat_artifact_staging WHERE run_id = $1", [run.id]);
-      await terminal(connection, run.id, failure === "stopped" ? "cancelled" : "failed", failure, stats);
+      if (checkpoint) await connection.query("UPDATE p1_runs SET approval=NULL, approval_decision=NULL, approval_executing=false WHERE id=$1", [run.id]);
+      const status = failure === "stopped" ? "cancelled" : "failed";
+      await terminal(connection, run.id, status, executing ? "approvalOutcomeUnknown" : failure, stats);
     });
-    await cleanHostStaging(run, closed);
+    await cleanHostStaging(run, closed || checkpoint?.saved.sandbox);
     await rm(runDir, { recursive: true, force: true });
     return;
   }

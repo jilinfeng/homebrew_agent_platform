@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, rename, unlink, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { lstat, mkdir, open, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -111,21 +111,51 @@ async function bash(command) {
   });
 }
 
-async function execute({ operation, name, content, oldText, newText, command }) {
+async function inspect(name) {
+  try { return await read(name, maxFile); }
+  catch (error) { if (error.code === "ENOENT") return null; throw error; }
+}
+
+// A command can touch unnamed files. Compare the work tree as well as the command.
+async function workFingerprint() {
+  const hash = createHash("sha256");
+  let count = 0;
+  async function visit(dir) {
+    const entries = (await readdir(dir)).sort();
+    for (const entry of entries) {
+      if (++count > 25000) throw new Error("Too many files to review the command");
+      const path = join(dir, entry);
+      const info = await lstat(path, { bigint: true });
+      hash.update(JSON.stringify([path, String(info.ino), String(info.ctimeNs), String(info.size)]));
+      if (info.isDirectory()) await visit(path);
+    }
+  }
+  for (const path of [directory, "/tmp", "/output"]) await visit(path);
+  return hash.digest("hex");
+}
+
+async function execute({ operation, name, content, oldText, newText, command, expected }) {
   switch (operation) {
+    case "inspect": return { content: await inspect(name) };
+    case "fingerprint": return { version: await workFingerprint() };
     case "read": return { content: await read(name, maxRead) };
     case "export": return { content: await read(name, maxFile) };
     case "import": await write(name, content, true); return {};
-    case "write": await write(name, content); return {};
+    case "write":
+      if (typeof expected === "string" && await inspect(name) !== expected) throw new Error("Approval target changed");
+      await write(name, content, expected === null); return {};
     case "edit": {
       if (typeof oldText !== "string" || !oldText || typeof newText !== "string") throw new Error("Expected an exact replacement");
       const current = await read(name, maxFile);
+      if (expected !== undefined && current !== expected) throw new Error("Approval target changed");
       const at = current.indexOf(oldText);
       if (at < 0 || current.indexOf(oldText, at + 1) >= 0) throw new Error("Expected exactly one matching occurrence");
       await write(name, current.slice(0, at) + newText + current.slice(at + oldText.length));
       return {};
     }
-    case "bash": return bash(command);
+    case "bash":
+      if (expected !== undefined && expected !== await workFingerprint()) throw new Error("Approval target changed");
+      return bash(command);
     default: throw new Error("Unknown sandbox operation");
   }
 }

@@ -1,3 +1,4 @@
+import { decideApproval } from "../../../../src/workbench/chat/approval.js";
 import { cancelRun, chatHistory, importPreviewChat, recentChats } from "../../../../src/workbench/chat/chats.js";
 import { RequestError, uuid } from "../../../../src/workbench/request.js";
 import { listFiles, readWorkspaceFile, saveWorkspaceFile } from "../../../../src/workbench/workspaces/files.js";
@@ -58,6 +59,10 @@ export const POST = workbenchHandler(async (request, workspaceId, { parts }) => 
     const { personal, role } = databaseScope();
     if (!personal || role !== "owner") throw new RequestError("forbidden", 403);
     await importPreviewChat(workspaceId, await requestJson(request, 2600000));
+    return json({ ok: true });
+  }
+  if (resource === "runs" && parts.length === 3 && uuid.test(id) && action === "approval") {
+    await decideApproval(id, await requestJson(request, 512));
     return json({ ok: true });
   }
   if (resource === "runs" && parts.length === 3 && uuid.test(id) && action === "cancel") {

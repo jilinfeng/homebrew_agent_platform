@@ -69,6 +69,11 @@ export const translations = {
       { title: "写一条消息", detail: "找到自然的表达", prompt: "帮我写一条语气自然的消息。场景和想表达的内容是：\n" },
     ],
     errors: {
+      approvalExpired: "人工确认已过期，本轮已结束。",
+      approvalRejected: "发起人拒绝了本次操作，本轮已结束。",
+      approvalUnavailable: "确认请求已失效。",
+      approvalChanged: "运行环境已变更，请重新发起操作。",
+      approvalOutcomeUnknown: "工具执行结果待人工核对，请先检查目标文件或命令结果。",
       forbidden: "当前工作区角色无权执行此操作。",
       badOrigin: "请从工作台发送消息。",
       invalidFormat: "消息格式无效。",
@@ -163,6 +168,11 @@ export const translations = {
       { title: "Draft a message", detail: "Find the right words", prompt: "Help me write a natural-sounding message. Here is the situation and what I want to say:\n" },
     ],
     errors: {
+      approvalExpired: "The approval expired. This turn has ended.",
+      approvalRejected: "The requester rejected this action. This turn has ended.",
+      approvalUnavailable: "This approval is no longer available.",
+      approvalChanged: "The execution environment changed. Request the action again.",
+      approvalOutcomeUnknown: "Check the target before retrying. The tool outcome is uncertain.",
       forbidden: "Your workspace role cannot perform this action.",
       badOrigin: "Send messages from the workspace.",
       invalidFormat: "The message format is invalid.",

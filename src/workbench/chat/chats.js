@@ -25,6 +25,9 @@ export async function chatHistory(workspaceId, id) {
         SELECT jsonb_agg(jsonb_build_object(
           'id', r.id, 'model', r.model, 'prompt', r.prompt, 'answer', r.answer,
           'thinkingLevel', r.thinking_level, 'thinking', r.thinking, 'usage', r.usage,
+          'approval', CASE WHEN r.status = 'running' THEN r.approval - 'saved' END,
+          'approvalDecision', r.approval_decision,
+          'canDecide', coalesce(r.actor_id = workbench_scope.actor(), false),
           'seq', r.seq, 'status', r.status, 'error', r.error,
           'sandboxState', CASE WHEN r.status = 'running' THEN (
             SELECT e.payload->>'sandboxState' FROM p1_events e

@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { once } from "node:events";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { testChatSandbox } from "./verify-p5-chat.mjs";
+import { testToolApprovals } from "./verify-tool-approvals.mjs";
 import { testProjects } from "./verify-p5-projects.mjs";
 
 // Run against the isolated, upgraded fixture described in the P5 implementation checklist.
@@ -37,7 +39,7 @@ async function http(path, { account, workspace, data, method, expect = 200, head
     body: data === undefined ? undefined : JSON.stringify(data),
     signal: AbortSignal.timeout(15000),
   });
-  if (response.status !== expect) {
+  if (![expect].flat().includes(response.status)) {
     throw new Error(`${account ?? "anonymous"} ${path}: expected ${expect}, received ${response.status} ${await response.text()}`);
   }
   return response;
@@ -400,16 +402,55 @@ try {
   assert.equal(cron.length, 1, "Concurrent Cron dispatch must enqueue a single occurrence");
   assert.equal(cron[0].source, "cron");
   console.log("Worker chat continuation, SSE replay and revocation, artifacts, idempotent manual runs, one-time and Cron schedules passed");
+  await testToolApprovals({ http, json, chat, chatRun, eventually, member, ownerA, ownerB, memberA, dual, restart: async () => {
+    worker.kill("SIGKILL");
+    await once(worker, "exit");
+    worker = startWorker();
+  } });
   if (process.env.P5_CHAT_SANDBOX === "1") {
-    await testChatSandbox({ http, json, chat, chatRun, eventually, ownerA, ownerB, member, startWorker,
-      restartWorker: async (signal = "SIGKILL") => {
-        if (worker.exitCode === null && worker.signalCode === null) {
-          worker.kill(signal);
-          await once(worker, "exit");
+    // Existing P5 scenarios exercise other behavior across many tool calls. A
+    // test-only reviewer approves only calls present in that scenario's fixture.
+    const reviewers = [];
+    const stopReview = new AbortController();
+    async function fixtureChat(account, workspace, prompt, ...options) {
+      const run = await chat(account, workspace, prompt, ...options);
+      const { steps } = JSON.parse(prompt.slice("P5 sandbox fixture ".length));
+      const review = async () => {
+        const owner = { account, workspace };
+        while (!stopReview.signal.aborted) {
+          // A revocation scenario deliberately removes the requester's access.
+          const row = await chatRun(run, owner).catch((error) => {
+            if (/received 404/.test(error.message)) return null;
+            throw error;
+          });
+          if (!row || ["completed", "failed", "cancelled"].includes(row.status)) return;
+          if (row.approval && !row.approvalDecision) {
+            assert(steps.some((step) => step.name === row.approval.tool && isDeepStrictEqual(step.args, row.approval.args)));
+            const response = await http(`${api}/runs/${run.runId}/approval`, {
+              ...owner, data: { id: row.approval.id, decision: "approve" }, expect: [200, 409, 404],
+            });
+            if (response.status === 409) assert.equal((await response.json()).error, "approvalUnavailable");
+          }
+          await delay(150);
         }
-        worker = startWorker();
-      } });
-    await testProjects({ http, json, chat, chatRun, eventually, ownerA, ownerB, startWorker });
+      };
+      reviewers.push(review().then(() => null, (error) => error));
+      return run;
+    }
+    try {
+      await testChatSandbox({ http, json, chat: fixtureChat, chatRun, eventually, ownerA, ownerB, member, startWorker,
+        restartWorker: async (signal = "SIGKILL") => {
+          if (worker.exitCode === null && worker.signalCode === null) {
+            worker.kill(signal);
+            await once(worker, "exit");
+          }
+          worker = startWorker();
+        } });
+      await testProjects({ http, json, chat: fixtureChat, chatRun, eventually, ownerA, ownerB, startWorker });
+    } finally {
+      stopReview.abort();
+      for (const error of await Promise.all(reviewers)) if (error) throw error;
+    }
   }
 } finally {
   if (worker.exitCode === null && worker.signalCode === null) {
