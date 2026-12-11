@@ -17,7 +17,7 @@ import MembersDialog, { memberCopy } from "./members.jsx";
 import { ToolApproval } from "./tool-approval.jsx";
 import { ArtifactCards, ArtifactDialog } from "./artifacts.jsx";
 import { defaultThinkingLevels, thinkingLevels } from "../src/agent-runtime/model-options.js";
-import Projects, { projectCopy } from "./projects.jsx";
+import Projects, { projectCopy, useProjectDirectory } from "./projects.jsx";
 
 const localeKey = "agent-workbench:locale";
 const previewKey = "home-agent-workbench:v1";
@@ -64,7 +64,7 @@ function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, on
             </option>)}
           </select>
           {onMembers && <button type="button" className="feature-link" onClick={onMembers}>{memberCopy[locale].title}</button>}
-          {onProjects && <button type="button" className="feature-link" aria-current={projects ? "page" : undefined} onClick={onProjects}>
+          {onProjects && <button type="button" className="feature-link projects-entry" aria-current={projects ? "page" : undefined} onClick={onProjects}>
             <FolderOpen size={17} strokeWidth={1.7} /><span>{projectCopy[locale].title}</span>
           </button>}
           <button type="button" className="feature-link automation-entry" aria-current={automation ? "page" : undefined} onClick={onAutomation}>
@@ -142,7 +142,7 @@ function SearchDialog({ onClose, onSelect, locale, copy, api }) {
   );
 }
 
-function Composer({ draft, inputRef, generating, canStop, busy, model, models, onModel, thinkingLevel, onThinkingLevel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy, chatSandbox, workspaceWrites, onWorkspaceWrites }) {
+function Composer({ draft, inputRef, generating, canStop, busy, model, models, onModel, thinkingLevel, onThinkingLevel, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy, projectSelection, chatProject, projectsCopy, onOpenProject }) {
   return (
     <form className="composer" onSubmit={onSend}>
       <textarea
@@ -156,11 +156,19 @@ function Composer({ draft, inputRef, generating, canStop, busy, model, models, o
           }
         }}
       />
-      {chatSandbox && <label className="workspace-write-option">
-        <input type="checkbox" checked={workspaceWrites} disabled={busy}
-          onChange={(event) => onWorkspaceWrites(event.target.checked)} />
-        {copy.workspaceWrites}
-      </label>}
+      {(projectSelection || chatProject) && <div className="composer-context">
+        {projectSelection && <label className="composer-project" title={projectSelection.selected?.name ?? projectsCopy.choose}>
+          <FolderOpen size={15} aria-hidden="true" />
+          <select aria-label={projectsCopy.choose} value={projectSelection.selected?.id ?? ""}
+            disabled={busy || !projectSelection.items.length} onChange={(event) => projectSelection.choose(event.target.value)}>
+            <option value="">{projectSelection.loading && !projectSelection.items.length ? projectsCopy.loading : projectsCopy.noProject}</option>
+            {projectSelection.items.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>}
+        {projectSelection?.error && <button type="button" className="composer-project" onClick={projectSelection.retry}>{projectsCopy.retry}</button>}
+        {chatProject && <button type="button" className="composer-project" aria-label={`${projectsCopy.title} · ${chatProject.name}`}
+          title={chatProject.name} onClick={onOpenProject}><FolderOpen size={15} /><span>{chatProject.name}</span><ChevronRight size={14} /></button>}
+      </div>}
       <div className="composer-tools">
         <div className="composer-options">
           <label className="model-chip">
@@ -401,7 +409,6 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
   const [model, setModel] = useState(defaultModel);
   const [thinkingByModel, setThinkingByModel] = useState(defaultThinkingLevels);
   const [draft, setDraft] = useState("");
-  const [workspaceWrites, setWorkspaceWrites] = useState(false);
   const [sending, setSending] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -410,6 +417,7 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [newProject, setNewProject] = useState(null);
+  const projectDirectory = useProjectDirectory(api, account && chatSandbox ? workspaceId : null);
   const [capabilities, setCapabilities] = useState(null);
   const [skillVersionId, setSkillVersionId] = useState("");
   const [artifactId, setArtifactId] = useState(null);
@@ -619,7 +627,6 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
     setProjectsOpen(false);
     setNewProject(null);
     setSkillVersionId("");
-    setWorkspaceWrites(false);
     if (id !== activeId) setCurrent(null);
     setActiveId(id);
     storeSelectedChat(id);
@@ -628,8 +635,9 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
     setSearchOpen(false);
   }
 
-  function startNew() {
+  function startNew(project = null) {
     selectChat(null);
+    setNewProject(project);
     setDraft("");
     requestAnimationFrame(() => inputRef.current?.focus());
   }
@@ -637,7 +645,7 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
   async function send(event) {
     event.preventDefault();
     const prompt = draft.trim();
-    if (!account || !workspace || !prompt || sending || activeRun) return;
+    if (!account || !workspace || !prompt || sending || activeRun || (activeId && !current)) return;
     setSending(true);
     setNotice(null);
     const selectionAtSend = selection.current;
@@ -646,16 +654,20 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
       const runId = clientUUID();
       await api("/api/chat", { data: {
         id, runId, model, prompt, locale, skillVersionId: skillVersionId || null, thinkingLevel: thinkingByModel[model],
-        workspaceWrites: chatSandbox && workspaceWrites,
-        projectId: current?.projectId ?? newProject?.id ?? null,
+        projectId: !activeId ? newProject?.id : undefined,
       } });
-      const chat = await api(`/api/workbench/chats/${id}`);
       if (selection.current === selectionAtSend) {
-        if (id !== activeId) { setActiveId(id); storeSelectedChat(id); }
+        if (!activeId) {
+          setActiveId(id);
+          storeSelectedChat(id);
+          setNewProject(null);
+        }
         followChat.current = true;
-        setCurrent(chat);
         setDraft("");
-        setWorkspaceWrites(false);
+        if (activeId) {
+          const chat = await api(`/api/workbench/chats/${id}`);
+          if (selection.current === selectionAtSend) setCurrent(chat);
+        }
       }
       setRevision((value) => value + 1);
     } catch (error) {
@@ -743,8 +755,14 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
   if (account === undefined) return <main className="sign-in" aria-busy="true">{brandName}</main>;
   if (!account) return <SignIn copy={copy} onToggle={toggleLanguage} onSignIn={loadAccount} />;
 
+  const projectsCopy = projectCopy[locale];
+  const chatProject = chatSandbox && current?.projectId && projectDirectory.items.find(({ id }) => id === current.projectId);
+  const projectSelection = chatSandbox && !activeId && {
+    ...projectDirectory, selected: newProject,
+    choose: (id) => setNewProject(projectDirectory.items.find((item) => item.id === id) ?? null),
+  };
   const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)} canStop={activeRun?.canCancel}
-    chatSandbox={chatSandbox} workspaceWrites={workspaceWrites} onWorkspaceWrites={setWorkspaceWrites}
+    projectSelection={projectSelection} chatProject={chatProject} projectsCopy={projectsCopy} onOpenProject={showProjects}
     busy={!workspace || sending || Boolean(activeRun) || Boolean(activeId && !current)} model={model} models={models} onModel={setModel}
     thinkingLevel={thinkingByModel[model]} onThinkingLevel={(level) => setThinkingByModel((levels) => ({ ...levels, [model]: level }))}
     onDraft={setDraft} onSend={send} onStop={stop} copy={copy} skills={capabilities?.skills ?? []}
@@ -753,7 +771,7 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
   return (
     <div className="workbench">
       <Sidebar chats={chats} activeId={automationOpen || capabilitiesOpen || projectsOpen ? null : activeId} automation={automationOpen} capabilities={capabilitiesOpen} open={navOpen} onClose={() => setNavOpen(false)}
-        onNew={startNew} onSearch={() => setSearchOpen(true)} onSelect={selectChat} onAutomation={() => showAutomation()} onCapabilities={showCapabilities} locale={locale} copy={copy}
+        onNew={() => startNew()} onSearch={() => setSearchOpen(true)} onSelect={selectChat} onAutomation={() => showAutomation()} onCapabilities={showCapabilities} locale={locale} copy={copy}
         importPreview={hasPreview && workspace?.personal && workspace.role === "owner" ? importPreview : null} importing={importing}
         workspace={workspace} workspaces={workspaces} onWorkspace={selectWorkspace}
         projects={projectsOpen} onProjects={chatSandbox ? showProjects : null}
@@ -768,8 +786,9 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
         </header>
         {notice && <p role="status" className="storage-notice">{notice === "capabilityError" ? skillCopy.capabilityError : skillCopy.errors[notice] || statusLabel(copy, notice)}</p>}
         {!workspace ? <p role="status" className="storage-notice">{memberCopy[locale].noWorkspace}</p>
-          : projectsOpen ? <Projects api={api} locale={locale} currentChat={current} projectId={current?.projectId ?? newProject?.id}
-            onChat={selectChat} onArtifact={setArtifactId} onNew={(project) => { startNew(); setNewProject(project); }} />
+          : projectsOpen ? <Projects key={workspaceId} api={api} locale={locale} directory={projectDirectory}
+            currentChat={current} projectId={current?.projectId ?? newProject?.id}
+            onChat={selectChat} onArtifact={setArtifactId} onNew={startNew} />
           : capabilitiesOpen ? <Capabilities canManage={canManage} api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
           <AutomationPanel canManage={canManage} api={api} locale={locale} models={models}
             onPreviewArtifact={setArtifactId} capabilities={capabilities} />
@@ -797,6 +816,7 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
                     )}
                     {run.approval && activeStatuses.includes(run.status) && <ToolApproval key={run.approval.id}
                       approval={run.approval} decision={run.approvalDecision} canDecide={run.canDecide} locale={locale}
+                      workspaceName={workspace.personal ? memberCopy[locale].personal : workspace.name}
                       decide={(id, decision) => api(`/api/workbench/runs/${run.id}/approval`, { data: { id, decision } })} />}
                     {activeStatuses.includes(run.status) && ["queued", "limited"].includes(run.sandboxState) &&
                       <p className="chat-notice" role="status">{statusLabel(copy, run.sandboxState === "queued" ? "chatSandboxQueued" : "chatSandboxQuotaExceeded")}</p>}

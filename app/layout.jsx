@@ -1,4 +1,5 @@
 import "./workbench.css";
+import "./projects.css";
 import { brandName, defaultLocale } from "./i18n.js";
 
 export const metadata = {

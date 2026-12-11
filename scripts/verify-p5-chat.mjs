@@ -70,7 +70,7 @@ async function stopped(child) {
 
 export async function testChatSandbox({ http, json, chat, chatRun, eventually, ownerA, ownerB, member, startWorker, restartWorker }) {
   const scenario = (owner, tenant, steps, options = {}) => chat(owner.account, owner.workspace,
-    fixture(tenant, steps, options), options.chatId, options.save, options.projectId);
+    fixture(tenant, steps, options), options.chatId, options.projectId);
   const finish = async (run, owner, status = "completed") => {
     const outcome = await eventually(() => chatRun(run, owner), ({ status }) => ["completed", "cancelled", "failed"].includes(status));
     assert.equal(outcome.status, status, JSON.stringify(outcome));
@@ -99,9 +99,9 @@ export async function testChatSandbox({ http, json, chat, chatRun, eventually, o
       step("read", { name: "temporary.txt" }, "only B"),
       step("publish_artifact", { path: "temporary.txt", name: "result.txt" }, "result.txt"),
     ];
-    first = await scenario(ownerA, "a", runA, { save: true, present: ["read", "write", "edit", "bash", "save_workspace_file"],
+    first = await scenario(ownerA, "a", runA, { present: ["read", "write", "edit", "bash", "save_workspace_file"],
       absent: ["read_workspace_file", "write_workspace_file"] });
-    const second = await scenario(ownerB, "b", runB, { absent: ["save_workspace_file"] });
+    const second = await scenario(ownerB, "b", runB, { present: ["save_workspace_file"] });
     const sources = await Promise.all([[first, ownerA], [second, ownerB]].map(async ([run, owner]) => {
       await eventually(() => liveSandbox(run), Boolean);
       const mounts = await sandboxMounts(run);
@@ -168,7 +168,7 @@ export async function testChatSandbox({ http, json, chat, chatRun, eventually, o
     step("import_workspace_file", { name: "race.txt" }, "race.txt"),
     step("edit", { name: "race.txt", oldText: "first", newText: "my edit" }, "race.txt", 1700),
     step("save_workspace_file", { path: "race.txt", name: "race.txt" }, "workspaceFileConflict"),
-  ], { save: true, marker: "race-imported" });
+  ], { marker: "race-imported" });
   await eventually(() => stat(join(process.env.P3_SANDBOX_SPOOL, "fixture-race-imported")).catch(() => null), Boolean);
   await json(`${api}/files`, { ...ownerA, data: { name: "race.txt", content: "concurrent edit" } });
   await finish(race, ownerA);

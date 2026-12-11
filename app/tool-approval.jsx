@@ -2,12 +2,15 @@
 
 import { useState } from "react";
 
-export function ToolApproval({ approval, decision, canDecide, locale, decide }) {
+export function ToolApproval({ approval, decision, canDecide, locale, workspaceName, decide }) {
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState("");
   const zh = locale === "zh-CN";
   const args = approval.args;
   const content = approval.content ?? args.content;
+  const savingWorkspace = ["save_workspace_file", "write_workspace_file"].includes(approval.tool);
+  const projectTarget = approval.projectId && !savingWorkspace;
+  const target = projectTarget ? (zh ? "项目" : "Project") : (zh ? "工作区" : "Workspace");
   async function submit(decision) {
     setSubmitted(true);
     setError("");
@@ -22,8 +25,8 @@ export function ToolApproval({ approval, decision, canDecide, locale, decide }) 
   }
   return <section className="tool-approval" aria-label={zh ? "工具执行确认" : "Tool approval"}>
     <strong>{zh ? "等待人工确认" : "Approval required"}</strong>
-    <p><code>{approval.tool}</code> {args.name && <code>{args.name}</code>}</p>
-    <small>{approval.projectId ? (zh ? "项目" : "Project") : (zh ? "工作区" : "Workspace")} · {approval.projectId || approval.workspaceId}</small>
+    <p>{savingWorkspace ? (zh ? "保存到工作区" : "Save to workspace") : <code>{approval.tool}</code>} {args.name && <code>{args.name}</code>}</p>
+    <small>{target} · {projectTarget ? approval.projectId : workspaceName}</small>
     {args.path && <p>{zh ? "来源文件" : "Source file"} <code>{args.path}</code></p>}
     {args.command && <pre>{args.command}</pre>}
     {approval.before != null && <details><summary>{zh ? "当前文件内容" : "Current contents"}</summary><pre>{approval.before}</pre></details>}

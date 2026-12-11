@@ -46,7 +46,7 @@ export async function chatHistory(workspaceId, id) {
   return chat;
 }
 
-export async function createRun(workspaceId, { id, runId, model, locale, prompt, skillVersionId, thinkingLevel, workspaceWrites = false, projectId = null }) {
+export async function createRun(workspaceId, { id, runId, model, locale, prompt, skillVersionId, thinkingLevel, projectId = null }) {
   const title = Array.from(prompt.replace(/\s+/g, " ")).slice(0, 34).join("");
   return transaction(database(), async (client) => {
     const project = projectId ? await getProject(client, workspaceId, projectId) : null;
@@ -67,10 +67,10 @@ export async function createRun(workspaceId, { id, runId, model, locale, prompt,
     if (active.rowCount) throw new RequestError("busy", 409);
     const skill = await checkedSkillVersion(client, workspaceId, skillVersionId);
     const inserted = await client.query(`
-      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id, workspace_id, actor_id, thinking_level, workspace_writes)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id, workspace_id, actor_id, thinking_level)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
       ON CONFLICT (id) DO NOTHING`,
-    [runId, id, model, locale, prompt, skill, workspaceId, databaseScope()?.userId ?? null, thinkingLevel ?? null, workspaceWrites]);
+    [runId, id, model, locale, prompt, skill, workspaceId, databaseScope()?.userId ?? null, thinkingLevel ?? null]);
     if (!inserted.rowCount) throw new RequestError("notFound", 404);
     await client.query("UPDATE p1_sessions SET updated_at = clock_timestamp() WHERE id = $1", [id]);
     return { id, runId };

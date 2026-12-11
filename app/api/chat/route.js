@@ -13,7 +13,6 @@ export const POST = workbenchHandler(async (request, workspaceId) => {
   if (typeof input?.id !== "string" || !uuid.test(input.id) ||
       typeof input?.runId !== "string" || !uuid.test(input.runId) ||
       !prompt || prompt.length > 12000 || !isLocale(locale) || !models.includes(input.model) ||
-      (input.workspaceWrites !== undefined && typeof input.workspaceWrites !== "boolean") ||
       (input.projectId != null && (typeof input.projectId !== "string" || !uuid.test(input.projectId)))) {
     throw new RequestError("invalidMessage", 400);
   }
@@ -22,7 +21,7 @@ export const POST = workbenchHandler(async (request, workspaceId) => {
   }
   return json(await createRun(workspaceId, {
     id: input.id.toLowerCase(), runId: input.runId.toLowerCase(), model: input.model, prompt, locale,
-    skillVersionId: input.skillVersionId, thinkingLevel: input.thinkingLevel, workspaceWrites: input.workspaceWrites,
+    skillVersionId: input.skillVersionId, thinkingLevel: input.thinkingLevel,
     projectId: input.projectId?.toLowerCase() ?? null,
   }), 202);
 }, { mutation: true });

@@ -126,7 +126,7 @@ export function workspaceTools(workspaceId, save = saveWorkspaceFile) {
     {
       name: "write_workspace_file",
       label: "Write workspace file",
-      description: "Save text under a file name in the current workspace. Use only when the user asks to create or update a workspace file.",
+      description: "Request approval to save text to the current workspace. Use only when the user explicitly asks to create or update a workspace file.",
       parameters: Type.Object({ name, content: Type.String({ maxLength: maxFileBytes }) }),
       async execute(_id, args) {
         await save(workspaceId, args.name, args.content);

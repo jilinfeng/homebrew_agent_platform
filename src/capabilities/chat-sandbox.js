@@ -200,7 +200,7 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
         await action("import", { name, content });
         return name;
       }),
-    ...(run.workspace_writes ? [tool("save_workspace_file", "Save a run file in the workspace only when explicitly requested. Existing files must first be imported.",
+    tool("save_workspace_file", "Request approval to save a run file in the workspace. Use only when the user explicitly asks to save it there. Import an existing workspace file before updating it.",
       { path, name }, async ({ path, name }) => {
         const { content } = await action("export", { name: path });
         if (review.expectedContent !== undefined && content !== review.expectedContent) throw new RequestError("approvalChanged", 409);
@@ -209,7 +209,7 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
         });
         imported.set(name, version);
         return name;
-      })] : []),
+      }),
     tool("publish_artifact", "Attach a snapshot of a complete sandbox file by path and download name.",
       { path, name }, async ({ path, name }, callId) => {
         const previous = await stagedChatFile(client, run.id, callId);

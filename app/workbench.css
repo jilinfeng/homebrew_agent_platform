@@ -75,13 +75,6 @@ button svg { flex: 0 0 auto; }
 .composer:focus-within { border-color: #88ac95; box-shadow: 0 6px 25px #334b291a; }
 .composer textarea { display: block; width: 100%; min-height: 66px; max-height: 160px; outline: none; resize: none; field-sizing: content; padding: 7px 7px 3px; border: 0; background: transparent; color: var(--ink); font-size: 15px; line-height: 1.55; }
 .composer textarea::placeholder { color: #728073; }
-.workspace-write-option { display: inline-flex; align-items: center; gap: 5px; margin: 4px 7px 0; color: var(--muted); font-size: 12px; }
-.project-panel { overflow: auto; padding: 24px; }
-.project-toolbar, .project-toolbar form { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; margin: 0 0 16px; }
-.project-toolbar label, .project-editor label { display: grid; gap: 5px; }
-.project-panel button, .project-panel select, .project-panel input:not([type=checkbox]), .project-editor textarea { padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink); }
-.project-editor textarea, .project-review pre { width: 100%; font-family: monospace; }
-.project-review pre { overflow: auto; padding: 12px; background: var(--paper); white-space: pre; }
 .composer-tools { min-height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 2px 0 4px; }
 .model-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; background: #edf4eb; border-radius: 7px; color: #345f4a; font-size: 12px; font-weight: 620; }
 .model-chip > span { width: 6px; height: 6px; border-radius: 50%; background: #558c68; }

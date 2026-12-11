@@ -53,9 +53,9 @@ async function member(account, workspace, user, action, expect = 200) {
   return json(members, { account, workspace, data: { email: `${user}@example.test`, action }, expect });
 }
 
-async function chat(account, workspace, prompt, id = randomUUID(), workspaceWrites = false, projectId = null) {
+async function chat(account, workspace, prompt, id = randomUUID(), projectId = null) {
   const runId = randomUUID();
-  await json("/api/chat", { account, workspace, data: { id, runId, model: "qwen", prompt, workspaceWrites, projectId }, expect: 202 });
+  await json("/api/chat", { account, workspace, data: { id, runId, model: "qwen", prompt, projectId }, expect: 202 });
   return { id, runId };
 }
 

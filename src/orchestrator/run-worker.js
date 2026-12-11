@@ -254,8 +254,8 @@ async function runJob(lock, run, releaseSession) {
           throw new RequestError("workspaceFileConflict", 409);
         }
         if (!target) return execute(callId, args, ...rest);
-        // A create-only write cannot replace a file that appeared after inspection.
-        if (target.baseline === null && tool.name !== "bash" && tool.name !== "edit") {
+        // Creating a project file may proceed without review if the path is still unused.
+        if (tool.name === "write" && target.baseline === null) {
           review.expected = null;
           try { return await execute(callId, args, ...rest); }
           finally { delete review.expected; }

@@ -14,7 +14,7 @@ export async function testProjects({ http, json, chat, chatRun, eventually, owne
   const create = (name, git, initial) => json("/api/projects",
     { ...ownerA, data: { name, git, files: initial }, expect: 201 });
   const launch = (project, steps, session, options) => chat(ownerA.account, ownerA.workspace,
-    "P5 sandbox fixture " + JSON.stringify({ tenant: "a", steps, ...options }), session, false, project.id);
+    "P5 sandbox fixture " + JSON.stringify({ tenant: "a", steps, ...options }), session, project.id);
   const open = async (project, steps, session) => {
     const turn = await launch(project, steps, session);
     const result = await eventually(() => chatRun(turn, ownerA), ({ status }) => ["completed", "failed"].includes(status));
