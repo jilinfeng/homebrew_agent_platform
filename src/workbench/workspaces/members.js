@@ -1,5 +1,5 @@
-import { database, withDatabaseScope } from "./database.js";
-import { RequestError, uuid } from "./chats.js";
+import { database, withDatabaseScope } from "../../database/client.js";
+import { RequestError, uuid } from "../request.js";
 
 export function visibleWorkspaces(userId) {
   return withDatabaseScope({ userId }, async () => {

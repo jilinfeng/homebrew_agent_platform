@@ -1,6 +1,6 @@
 {
   "name": "local-ai-agent",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "packageManager": "npm@10.9.4",
@@ -12,10 +12,10 @@
     "build:web": "next build",
     "start:web": "next start --hostname 127.0.0.1",
     "test": "node --test",
-    "smoke:qwen": "node src/agent-runtime/smoke.js qwen",
-    "smoke:deepseek": "node src/agent-runtime/smoke.js deepseek",
-    "smoke:glm": "node src/agent-runtime/smoke.js glm",
-    "smoke:web": "node src/agent-runtime/smoke.js web"
+    "smoke:qwen": "node scripts/smoke.mjs qwen",
+    "smoke:deepseek": "node scripts/smoke.mjs deepseek",
+    "smoke:glm": "node scripts/smoke.mjs glm",
+    "smoke:web": "node scripts/smoke.mjs web"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.9.0",

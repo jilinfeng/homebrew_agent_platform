@@ -1,6 +1,7 @@
-import { createRun, models, RequestError, uuid } from "../../../src/workbench/chats.js";
+import { createRun } from "../../../src/workbench/chat/chats.js";
+import { models, thinkingLevels } from "../../../src/agent-runtime/model-options.js";
+import { RequestError, uuid } from "../../../src/workbench/request.js";
 import { json, requestJson, workbenchHandler } from "../../../src/workbench/http.js";
-import { thinkingLevels } from "../../../src/agent-runtime/thinking.js";
 import { defaultLocale, isLocale } from "../../i18n.js";
 
 export const runtime = "nodejs";

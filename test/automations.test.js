@@ -4,10 +4,10 @@ import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { database } from "../src/workbench/database.js";
+import { database } from "../src/database/client.js";
 import { automationBoss } from "../src/automations/queue.js";
 import { cronOccurrence, crossedCronMinute } from "../src/automations/cron.js";
-import { commitArtifacts } from "../src/workbench/artifacts.js";
+import { commitArtifacts } from "../src/workbench/artifacts/artifacts.js";
 import { briefingArtifact, preparedAutomationArtifacts, reportDigest, stageAutomationArtifacts } from "../src/automations/reports.js";
 import { runCapabilities } from "../src/capabilities/run-capabilities.js";
 

@@ -1,16 +1,8 @@
-import { database, databaseScope, transaction } from "./database.js";
-import { checkedSkillVersion } from "../capabilities/skills.js";
+import { database, databaseScope, transaction } from "../../database/client.js";
+import { checkedSkillVersion } from "../../capabilities/skills.js";
+import { RequestError, uuid } from "../request.js";
 
-export const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-export const models = ["deepseek", "glm", "qwen"];
 export const activeStatuses = ["queued", "running"];
-
-export class RequestError extends Error {
-  constructor(code, status) {
-    super(code);
-    this.status = status;
-  }
-}
 
 export async function recentChats(workspaceId, query) {
   const { rows } = await database().query(`

@@ -3,8 +3,8 @@ import { constants } from "node:fs";
 import { open, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { RequestError } from "../workbench/chats.js";
-import { readWorkspaceFile, validFileName } from "../workbench/files.js";
+import { RequestError } from "../workbench/request.js";
+import { readWorkspaceFile, validFileName } from "../workbench/workspaces/files.js";
 
 const script = "text-summary";
 const runnerProtocol = 2;

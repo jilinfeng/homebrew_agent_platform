@@ -3,7 +3,7 @@ import { lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile } from
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import Type from "typebox";
-import { uuid } from "./chats.js";
+import { uuid } from "../request.js";
 
 export const maxFileBytes = 65536;
 const fileNamePattern = /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,115}\.(?:txt|md|csv|json)$/iu;

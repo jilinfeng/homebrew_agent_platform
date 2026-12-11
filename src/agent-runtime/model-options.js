@@ -1,3 +1,5 @@
+export const models = ["deepseek", "glm", "qwen"];
+
 export const thinkingLevels = {
   deepseek: ["off", "low", "high", "max"],
   glm: ["low", "high", "max"],

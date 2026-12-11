@@ -3,9 +3,9 @@ import { constants } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import Type from "typebox";
-import { RequestError } from "./chats.js";
-import { database } from "./database.js";
-import { checkCSV, checkStaticHTML, csvPreview, htmlPreviewPolicy } from "./artifact-preview.js";
+import { RequestError } from "../request.js";
+import { database } from "../../database/client.js";
+import { checkCSV, checkStaticHTML, csvPreview, htmlPreviewPolicy } from "./preview.js";
 
 const maxBytes = 256 * 1024;
 const maxFiles = 8;

@@ -25,9 +25,10 @@ ENTRYPOINT ["node", "src/orchestrator/run-worker.js"]
 
 FROM dependencies AS pi-worker
 COPY src ./src
+COPY scripts/smoke.mjs ./scripts/smoke.mjs
 
 ENV P0_OUTPUT_DIR=/app/.p0-runs
 RUN install -d -o node -g node -m 0700 /app/.p0-runs
 USER node
-ENTRYPOINT ["node", "src/agent-runtime/smoke.js"]
+ENTRYPOINT ["node", "scripts/smoke.mjs"]
 CMD ["qwen"]
