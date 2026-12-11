@@ -27,29 +27,41 @@ export async function reviewAction(run, tool, args, review) {
 
 export function publicApproval({ saved, ...display }) { return display; }
 
-export async function storeApproval({ client, run, runDir, manager, tool, args, callId, target, saved }) {
-  const id = randomUUID();
-  const approval = { id, tool, args, callId, projectId: run.project_id, workspaceId: run.workspace_id,
-    expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-    ...(Object.hasOwn(target, "before") && { before: target.before }),
-    ...(tool === "save_workspace_file" && { content: target.content }),
-    saved: { ...saved, baseline: target.baseline } };
-  // Pi can append abort messages after we yield. Preserve the exact pre-effect transcript.
-  const checkpoint = join(runDir, id + ".jsonl");
+async function saveTranscript(manager, runDir, file) {
+  const checkpoint = join(runDir, file);
   await copyFile(manager.getSessionFile(), checkpoint);
   for (const path of [checkpoint, runDir]) {
     const handle = await open(path, "r");
     try { await handle.sync(); } finally { await handle.close(); }
   }
+}
+
+export function approvalOutcome(approval, outcome) {
+  return { approval: null, approvalOutcome: outcome, approvalId: approval.id };
+}
+
+export async function storeApproval({ client, run, runDir, manager, tool, args, callId, target, saved, replaces }) {
+  const id = randomUUID();
+  const approval = { id, tool, args, callId, projectId: run.project_id, workspaceId: run.workspace_id,
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    ...(replaces && { replaces: replaces.id }),
+    ...(Object.hasOwn(target, "before") && { before: target.before }),
+    ...(tool === "save_workspace_file" && { content: target.content }),
+    saved: { ...saved, baseline: target.baseline } };
+  // Pi can append abort messages after we yield. Preserve the exact pre-effect transcript.
+  await saveTranscript(manager, runDir, id + ".jsonl");
   await transaction(client, async (connection) => {
     const { rowCount } = await connection.query(`
-      UPDATE p1_runs SET approval=$2, approval_decision=NULL, approval_executing=false
+      UPDATE p1_runs SET approval=$2, approval_decision=NULL, approval_executing=false, approval_resume=NULL
       WHERE id=$1 AND status='running' AND NOT cancel_requested AND workbench_scope.run_allowed(actor_id)`,
     [run.id, approval]);
     if (!rowCount) throw new Error("Approval unavailable");
+    if (replaces) await appendRunEvent(connection, run.id, approvalOutcome(replaces, "changed"));
     await appendRunEvent(connection, run.id, { approval: publicApproval(approval) });
   });
   if (run.approval) await rm(join(runDir, run.approval.id + ".jsonl"), { force: true });
+  const previousResult = run.approval_resume?.id ?? (!replaces && run.approval?.id);
+  if (previousResult) await rm(join(runDir, previousResult + ".result.jsonl"), { force: true });
 }
 
 export async function consumeApproval(client, run) {
@@ -61,10 +73,18 @@ export async function consumeApproval(client, run) {
   return rowCount === 1;
 }
 
-export async function clearApproval(client, run, outcome) {
+export async function checkpointApprovalResult({ client, run, runDir, manager, saved }) {
+  const id = run.approval.id;
+  await saveTranscript(manager, runDir, id + ".result.jsonl");
+  // Publish the known result and its immutable transcript together.
   await transaction(client, async (connection) => {
-    await connection.query("UPDATE p1_runs SET approval=NULL, approval_decision=NULL, approval_executing=false WHERE id=$1", [run.id]);
-    await appendRunEvent(connection, run.id, { approval: null, approvalOutcome: outcome, approvalId: run.approval.id });
+    const { rowCount } = await connection.query(`
+      UPDATE p1_runs SET approval=NULL, approval_decision=NULL, approval_executing=false,
+        approval_resume=$3::jsonb || jsonb_build_object('answer', answer, 'thinking', thinking,
+          'chatArtifactIds', ARRAY(SELECT id FROM p5_chat_artifact_staging WHERE run_id=$1))
+      WHERE id=$1 AND approval->>'id'=$2 AND approval_executing`, [run.id, id, { id, saved }]);
+    if (!rowCount) throw new Error("Approval result unavailable");
+    await appendRunEvent(connection, run.id, approvalOutcome(run.approval, "executed"));
   });
 }
 

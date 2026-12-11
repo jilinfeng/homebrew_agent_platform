@@ -122,7 +122,8 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
       const work = await prepareWork?.();
       const scope = { tenant: run.tenant_id, workspace: run.workspace_id, session: run.session_id,
         project: run.project_id, git: work?.git };
-      if ((await exchange(run.id, run.approval ? "resume" : "start", scope, signal)).status !== "ready") throw new Error("Sandbox failed to start");
+      const operation = run.approval || run.approval_resume ? "resume" : "start";
+      if ((await exchange(run.id, operation, scope, signal)).status !== "ready") throw new Error("Sandbox failed to start");
       ready = true;
       if (queued) await onQueue("active");
     } catch {

@@ -129,7 +129,10 @@ async function stubs(spool, port, mode) {
         if (results.length === 1 && /^[a-z-]+$/.test(scenario.marker ?? "")) {
           await writeFile(join(spool, `fixture-${scenario.marker}`), "ready");
         }
-        if (results.length === steps.length && scenario.finishDelay) await delay(scenario.finishDelay);
+        if (results.length === steps.length) {
+          if (scenario.replyPrefix) send({ content: scenario.replyPrefix });
+          if (scenario.finishDelay) await delay(scenario.finishDelay);
+        }
       }
     } else if (publish) {
       steps = sandbox ? [

@@ -116,7 +116,8 @@ ln -s "$PWD/node_modules" "$stage/previous-p5/node_modules"
   grep -Fxq 'chat-sandbox.sql' <<< "$upgraded_versions"
   grep -Fxq 'project-delivery.sql' <<< "$upgraded_versions"
   grep -Fxq 'tool-approval.sql' <<< "$upgraded_versions"
-  test "$(grep -Fxv -e 'chat-thinking.sql' -e 'chat-sandbox.sql' -e 'project-delivery.sql' -e 'tool-approval.sql' <<< "$upgraded_versions")" = "$versions"
+  grep -Fxq 'approval-resume.sql' <<< "$upgraded_versions"
+  test "$(grep -Fxv -e 'chat-thinking.sql' -e 'chat-sandbox.sql' -e 'project-delivery.sql' -e 'tool-approval.sql' -e 'approval-resume.sql' <<< "$upgraded_versions")" = "$versions"
   node src/database/setup.js migrate
   test "$(migration_versions)" = "$upgraded_versions"
 )

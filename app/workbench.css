@@ -302,3 +302,5 @@ button svg { flex: 0 0 auto; }
 .tool-approval { margin: 1rem 0; padding: 1rem; border: 1px solid currentColor; border-radius: .75rem; overflow-wrap: anywhere; }
 .tool-approval pre { white-space: pre-wrap; max-height: 16rem; overflow: auto; }
 .tool-approval button { margin: .35rem .5rem .2rem 0; padding: .4rem .7rem; }
+.tool-approval-history { margin: .5rem 0; padding: .45rem .7rem; border-color: var(--line); }
+.tool-approval-history summary { cursor: pointer; }

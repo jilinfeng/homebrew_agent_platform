@@ -14,7 +14,7 @@ import { capabilityCopy } from "./capability-copy.js";
 import { automationCopy } from "./automation-copy.js";
 import { clientUUID } from "./client-uuid.js";
 import MembersDialog, { memberCopy } from "./members.jsx";
-import { ToolApproval } from "./tool-approval.jsx";
+import { ToolApproval, ToolApprovalHistory } from "./tool-approval.jsx";
 import { ArtifactCards, ArtifactDialog } from "./artifacts.jsx";
 import { defaultThinkingLevels, thinkingLevels } from "../src/agent-runtime/model-options.js";
 import Projects, { projectCopy, useProjectDirectory } from "./projects.jsx";
@@ -575,14 +575,20 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
         const event = JSON.parse(message.data);
         setCurrent((chat) => chat ? {
           ...chat,
-          runs: chat.runs.map((run) => run.id === id && seq > run.seq
-            ? { ...run, seq, answer: run.answer + (event.delta ?? ""),
-              thinking: (run.thinking ?? "") + (event.thinkingDelta ?? ""), status: event.status || run.status,
-              approvalDecision: event.approval ? null : event.approvalDecision ?? run.approvalDecision,
+          runs: chat.runs.map((run) => {
+            if (run.id !== id || seq <= run.seq) return run;
+            const reviewed = event.approvalOutcome && run.approval?.id === event.approvalId ? run.approval : null;
+            const approvalRecords = run.approvalRecords ?? [];
+            return { ...run, seq, answer: (event.resetOutput?.answer ?? run.answer) + (event.delta ?? ""),
+              thinking: (event.resetOutput?.thinking ?? run.thinking ?? "") + (event.thinkingDelta ?? ""),
+              status: event.status || run.status,
+              approvalDecision: event.approval !== undefined ? null : event.approvalDecision ?? run.approvalDecision,
               approval: event.approval === undefined ? run.approval : event.approval,
+              approvalRecords: reviewed ? [...approvalRecords, { id: reviewed.id, tool: reviewed.tool,
+                target: reviewed.args.name ?? reviewed.args.command, outcome: event.approvalOutcome }] : approvalRecords,
               error: event.error, sandboxState: event.sandboxState ?? run.sandboxState,
-              artifacts: event.artifacts ?? run.artifacts, usage: event.usage ?? run.usage }
-            : run),
+              artifacts: event.artifacts ?? run.artifacts, usage: event.usage ?? run.usage };
+          }),
         } : chat);
         if (event.status && !activeStatuses.includes(event.status)) {
           closed = true;
@@ -814,6 +820,7 @@ export default function Workbench({ configuredModels = [], chatSandbox = false }
                         </div>
                       </div>
                     )}
+                    <ToolApprovalHistory records={run.approvalRecords ?? []} locale={locale} />
                     {run.approval && activeStatuses.includes(run.status) && <ToolApproval key={run.approval.id}
                       approval={run.approval} decision={run.approvalDecision} canDecide={run.canDecide} locale={locale}
                       workspaceName={workspace.personal ? memberCopy[locale].personal : workspace.name}

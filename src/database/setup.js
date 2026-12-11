@@ -101,6 +101,9 @@ try {
       if (!applied.has("tool-approval.sql")) {
         await applyMigration(client, "tool-approval.sql", "./migrations/tool-approval.sql");
       }
+      if (!applied.has("approval-resume.sql")) {
+        await applyMigration(client, "approval-resume.sql", "./migrations/approval-resume.sql");
+      }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`
         GRANT USAGE ON SCHEMA pgboss TO workbench_web, workbench_worker;

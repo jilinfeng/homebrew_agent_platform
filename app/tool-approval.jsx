@@ -2,6 +2,34 @@
 
 import { useState } from "react";
 
+function approvalAction(tool, zh) {
+  const labels = {
+    bash: zh ? "运行 Bash" : "Run Bash",
+    write: zh ? "覆盖项目文件" : "Overwrite project file",
+    edit: zh ? "编辑项目文件" : "Edit project file",
+    save_workspace_file: zh ? "保存到工作区" : "Save to workspace",
+    write_workspace_file: zh ? "保存到工作区" : "Save to workspace",
+  };
+  return labels[tool] ?? tool;
+}
+
+export function ToolApprovalHistory({ records, locale }) {
+  const zh = locale === "zh-CN";
+  const labels = {
+    executed: zh ? "已执行" : "Executed",
+    rejected: zh ? "已拒绝" : "Rejected",
+    expired: zh ? "已过期" : "Expired",
+    cancelled: zh ? "已取消" : "Cancelled",
+    unknown: zh ? "待核对" : "Outcome unknown",
+    changed: zh ? "目标已变化" : "Target changed",
+    failed: zh ? "执行失败" : "Failed",
+  };
+  return records.map(({ id, outcome, tool, target }) => <details key={id} className="tool-approval tool-approval-history">
+    <summary>{approvalAction(tool, zh)} · {labels[outcome] ?? outcome}</summary>
+    {target && <pre>{target}</pre>}
+  </details>);
+}
+
 export function ToolApproval({ approval, decision, canDecide, locale, workspaceName, decide }) {
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState("");
@@ -25,7 +53,10 @@ export function ToolApproval({ approval, decision, canDecide, locale, workspaceN
   }
   return <section className="tool-approval" aria-label={zh ? "工具执行确认" : "Tool approval"}>
     <strong>{zh ? "等待人工确认" : "Approval required"}</strong>
-    <p>{savingWorkspace ? (zh ? "保存到工作区" : "Save to workspace") : <code>{approval.tool}</code>} {args.name && <code>{args.name}</code>}</p>
+    {approval.replaces && <p role="status">{zh
+      ? "目标文件、待保存内容或工作目录自上次确认后发生变化，请查看更新后的请求。"
+      : "The target, proposed contents, or working directory changed after your last decision. Review the updated request."}</p>}
+    <p>{approvalAction(approval.tool, zh)} {args.name && <code>{args.name}</code>}</p>
     <small>{target} · {projectTarget ? approval.projectId : workspaceName}</small>
     {args.path && <p>{zh ? "来源文件" : "Source file"} <code>{args.path}</code></p>}
     {args.command && <pre>{args.command}</pre>}

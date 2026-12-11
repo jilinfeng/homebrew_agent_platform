@@ -27,6 +27,17 @@ export async function chatHistory(workspaceId, id) {
           'thinkingLevel', r.thinking_level, 'thinking', r.thinking, 'usage', r.usage,
           'approval', CASE WHEN r.status = 'running' THEN r.approval - 'saved' END,
           'approvalDecision', r.approval_decision,
+          'approvalRecords', coalesce((
+            SELECT jsonb_agg(jsonb_build_object(
+              'id', outcome.payload->>'approvalId', 'outcome', outcome.payload->>'approvalOutcome',
+              'tool', proposal.payload->'approval'->>'tool',
+              'target', coalesce(proposal.payload #>> '{approval,args,name}', proposal.payload #>> '{approval,args,command}')
+            ) ORDER BY outcome.seq)
+            FROM p1_events outcome
+            JOIN p1_events proposal ON proposal.run_id = outcome.run_id AND proposal.seq < outcome.seq
+              AND proposal.payload #>> '{approval,id}' = outcome.payload->>'approvalId'
+            WHERE outcome.run_id = r.id AND outcome.payload ? 'approvalOutcome'
+          ), '[]'::jsonb),
           'canDecide', coalesce(r.actor_id = workbench_scope.actor(), false),
           'seq', r.seq, 'status', r.status, 'error', r.error,
           'sandboxState', CASE WHEN r.status = 'running' THEN (
@@ -143,7 +154,7 @@ export async function eventsPage(workspaceId, runId, after) {
 export async function appendRunEvent(client, runId, payload, { status, error, requireActiveActor = false } = {}) {
   const { rows: [run] } = await client.query(`
     WITH changed AS (
-      UPDATE p1_runs SET seq = seq + 1, answer = answer || $2, thinking = thinking || $3,
+      UPDATE p1_runs SET seq = seq + 1, answer = coalesce($9, answer) || $2, thinking = coalesce($10, thinking) || $3,
         usage = coalesce($4, usage), status = coalesce($5, status), error = coalesce($6, error)
       WHERE id = $1 AND status IN ('queued', 'running')
         AND (NOT $8 OR (NOT cancel_requested AND workbench_scope.run_allowed(actor_id)))
@@ -152,7 +163,8 @@ export async function appendRunEvent(client, runId, payload, { status, error, re
     INSERT INTO p1_events(run_id, seq, payload, workspace_id)
     SELECT id, seq, $7, workspace_id FROM changed RETURNING seq`,
   [runId, payload.delta ?? "", payload.thinkingDelta ?? "", payload.usage ?? null,
-    status ?? null, error ?? null, JSON.stringify(payload), requireActiveActor]);
+    status ?? null, error ?? null, JSON.stringify(payload), requireActiveActor,
+    payload.resetOutput?.answer ?? null, payload.resetOutput?.thinking ?? null]);
   if (!run && !requireActiveActor) throw new Error("Cannot append to inactive run");
   return Boolean(run);
 }

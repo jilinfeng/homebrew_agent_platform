@@ -9,13 +9,13 @@ export async function testToolApprovals({ http, json, chat, chatRun, eventually,
   const read = async (filename = name) => (await http(filePath(filename), ownerA)).text();
   const tool = process.env.P5_CHAT_SANDBOX === "1" ? "save_workspace_file" : "write_workspace_file";
   const content = "reviewed";
-  function requestSave({ actor = ownerA, filename = name, existing = true } = {}) {
+  function requestSave({ actor = ownerA, filename = name, existing = true, reply } = {}) {
     const steps = tool === "save_workspace_file" ? [
       ...(existing ? [{ name: "import_workspace_file", args: { name: filename } }] : []),
       { name: "write", args: { name: filename, content } },
       { name: tool, args: { path: filename, name: filename } },
     ] : [{ name: tool, args: { name: filename, content } }];
-    return chat(actor.account, actor.workspace, "P5 sandbox fixture " + JSON.stringify({ tenant: "a", steps }));
+    return chat(actor.account, actor.workspace, "P5 sandbox fixture " + JSON.stringify({ tenant: "a", steps, ...reply }));
   }
   const pending = (run, oldId) => eventually(() => chatRun(run, ownerA), (row) => row.approval && row.approval.id !== oldId);
   const decide = (run, id, decision, options = ownerA, expect = 200) =>
@@ -33,11 +33,36 @@ export async function testToolApprovals({ http, json, chat, chatRun, eventually,
   assert.equal((await finish(creation)).status, "completed");
   assert.equal(await read(newFile), content);
 
+  const recoveryFile = "approval-recovery.txt";
+  const replyPrefix = "Continuing after approved save. ";
+  const recovery = await requestSave({ filename: recoveryFile, existing: false, reply: { replyPrefix, finishDelay: 5000 } });
+  const recoveryApproval = (await pending(recovery)).approval;
+  await decide(recovery, recoveryApproval.id, "approve");
+  await eventually(() => chatRun(recovery, ownerA), (r) => r.status === "running" && r.answer === replyPrefix);
+  assert.equal(await read(recoveryFile), content);
+  // A post-effect edit must survive resume, and a streamed reply prefix must appear only once.
+  await json(file, { ...ownerA, data: { name: recoveryFile, content: "edited after approval" } });
+  await restart();
+  const resumed = await finish(recovery);
+  assert.equal(resumed.status, "completed", JSON.stringify(resumed));
+  assert.equal(resumed.answer, replyPrefix + "P5 sandbox scenario passed");
+  assert.equal(await read(recoveryFile), "edited after approval");
+  assert.deepEqual(resumed.approvalRecords, [
+    { id: recoveryApproval.id, tool, target: recoveryFile, outcome: "executed" },
+  ]);
+  const recoveryEvents = await (await http("/api/workbench/runs/" + recovery.runId + "/events", ownerA)).text();
+  assert.equal(recoveryEvents.match(/"approvalOutcome":"executed"/g)?.length, 1);
+  assert.match(recoveryEvents, /"resetOutput":/);
+
   const rejectedFile = "approval-rejected.txt";
   const rejectedCreation = await requestSave({ filename: rejectedFile, existing: false });
   const rejectedApproval = (await pending(rejectedCreation)).approval;
   await decide(rejectedCreation, rejectedApproval.id, "reject");
-  assert.equal((await finish(rejectedCreation)).error, "approvalRejected");
+  const rejected = await finish(rejectedCreation);
+  assert.equal(rejected.error, "approvalRejected");
+  assert.deepEqual(rejected.approvalRecords, [
+    { id: rejectedApproval.id, tool, target: rejectedFile, outcome: "rejected" },
+  ]);
   await http(filePath(rejectedFile), { ...ownerA, expect: 404 });
 
   await save("before");
@@ -57,11 +82,13 @@ export async function testToolApprovals({ http, json, chat, chatRun, eventually,
   await decide(run, approval.id, "approve");
   const updated = (await pending(run, approval.id)).approval;
   assert.equal(updated.before, "changed during review");
+  assert.equal(updated.replaces, approval.id);
   await decide(run, approval.id, "approve", ownerA, 409);
   await decide(run, updated.id, "approve");
   const result = await finish(run);
   assert.equal(result.status, "completed", JSON.stringify(result));
   assert.equal(result.answer, "P5 sandbox scenario passed");
+  assert.deepEqual(result.approvalRecords.map(({ outcome }) => outcome), ["changed", "executed"]);
   assert.equal(await read(), "reviewed");
   await decide(run, updated.id, "approve", ownerA, 409);
   const audit = await (await http("/api/workbench/runs/" + run.runId + "/events", ownerA)).text();
@@ -74,19 +101,25 @@ export async function testToolApprovals({ http, json, chat, chatRun, eventually,
   await db.connect();
   try {
     const expired = await requestSave();
-    await pending(expired);
+    const expiry = (await pending(expired)).approval;
     await db.query("UPDATE p1_runs SET approval=jsonb_set(approval,'{expiresAt}',to_jsonb(now()-interval '1 hour')) WHERE id=$1", [expired.runId]);
-    assert.equal((await finish(expired)).error, "approvalExpired");
+    const expiredResult = await finish(expired);
+    assert.equal(expiredResult.error, "approvalExpired");
+    assert.deepEqual(expiredResult.approvalRecords, [{ id: expiry.id, tool, target: name, outcome: "expired" }]);
     const uncertain = await requestSave();
-    await pending(uncertain);
+    const uncertainty = (await pending(uncertain)).approval;
     await db.query("UPDATE p1_runs SET approval_decision='approve', approval_executing=true WHERE id=$1", [uncertain.runId]);
-    assert.equal((await finish(uncertain)).error, "approvalOutcomeUnknown");
+    const uncertainResult = await finish(uncertain);
+    assert.equal(uncertainResult.error, "approvalOutcomeUnknown");
+    assert.deepEqual(uncertainResult.approvalRecords, [{ id: uncertainty.id, tool, target: name, outcome: "unknown" }]);
     assert.equal(await read(), "reviewed");
 
     const cancelled = await requestSave();
-    await pending(cancelled);
+    const cancellation = (await pending(cancelled)).approval;
     await json("/api/workbench/runs/" + cancelled.runId + "/cancel", { ...ownerA, data: {} });
-    assert.equal((await finish(cancelled)).status, "cancelled");
+    const cancelledResult = await finish(cancelled);
+    assert.equal(cancelledResult.status, "cancelled");
+    assert.deepEqual(cancelledResult.approvalRecords, [{ id: cancellation.id, tool, target: name, outcome: "cancelled" }]);
   } finally { await db.end(); }
   await member(ownerA.account, ownerA.workspace, memberA.account, "member");
   const revoked = await requestSave({ actor: memberA });
