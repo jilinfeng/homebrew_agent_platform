@@ -40,4 +40,4 @@ docker compose run --rm pi-worker qwen
 
 云模型使用同一命令，将最后一个参数改成 `deepseek` 或 `glm`。联网冒烟使用 `docker compose run --rm pi-worker web`。Docker Desktop 下 Qwen 默认通过 `host.docker.internal` 访问宿主机。Linux 可通过 `QWEN_BASE_URL` 配置容器可访问的开发端点。
 
-P0 的 `pi-worker` 每次执行一个冒烟任务后退出。PostgreSQL 已纳入 Compose，业务数据使用独立持久卷。后续将 Web、数据库迁移和常驻队列 Worker 接入同一 Compose 项目。目标机的模型、联网、数据库及沙箱实测已归档。 [P0 验收记录](p0-validation.md)
+P0 的 `pi-worker` 每次执行一个冒烟任务后退出。PostgreSQL 已纳入 Compose，业务数据使用独立持久卷。后续将 Web、数据库迁移和常驻队列 Worker 接入同一 Compose 项目。目标机的模型、联网、数据库及沙箱实测已归档。 [P0 验收记录](../archive/p0-validation.md)

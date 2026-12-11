@@ -61,7 +61,7 @@
 
 # 分期执行与验收
 
-P0 的 Worker 和 x86 部署条件、P1 的工作台聊天链路，以及 P2 的后台运行和每日简报已通过功能验收。P3 的技能、只读 Context7、跨会话记忆和登记脚本已在本地及临时 x86 环境验收。个人版发布和目标环境复验安排在 P4。 [分阶段执行清单](分阶段执行清单.md) · [P0 验收记录](../working/p0-validation.md) · [P1 验收记录](../working/p1-validation.md) · [P2 验收记录](../working/p2-validation.md) · [P3 验收记录](../working/p3-capabilities.md)
+P0 的 Worker 和 x86 部署条件、P1 的工作台聊天链路，以及 P2 的后台运行和每日简报已通过功能验收。P3 的技能、只读 Context7、跨会话记忆和登记脚本已在本地及临时 x86 环境验收。个人版发布和目标环境复验安排在 P4。 [分阶段执行清单](分阶段执行清单.md) · [P0 验收记录](../archive/p0-validation.md) · [P1 验收记录](../archive/p1-validation.md) · [P2 验收记录](../archive/p2-validation.md) · [P3 验收记录](../working/p3-capabilities.md)
 
 | 阶段 | 交付物 | 验收门槛 |
 | --- | --- | --- |

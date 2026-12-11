@@ -22,7 +22,7 @@
 
 搜索使用固定版本插件。实测发现插件内置 Fetch 会先由 Worker 尝试访问来源站，可能跳过 DeepSeek Fetch。修正后由 Worker 将公开 URL 直接提交给官方 Fetch API，并核对两条 API 的独立响应。
 
-云模型凭据仅注入单次验收进程。会话 ID 用于对应测试输出，验证结束后随临时 Compose 卷清理原始 JSONL。 [Worker 复测命令](p0-worker.md)
+云模型凭据仅注入单次验收进程。会话 ID 用于对应测试输出，验证结束后随临时 Compose 卷清理原始 JSONL。 [Worker 复测命令](../working/p0-worker.md)
 
 ## 沙箱
 
