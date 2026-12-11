@@ -121,24 +121,41 @@ export function clearInterruptedArtifacts(run) {
   return rm(/* turbopackIgnore: true */ directory({ workspace_id: run.workspace_id, run_id: run.id }), { recursive: true, force: true });
 }
 
-export async function getArtifact(workspaceId, id, client = database()) {
-  const { rows: [artifact] } = await client.query(`
+const artifactProject = "coalesce(s.project_id, t.project_id)";
+const publishedArtifact = `
     SELECT a.id, a.workspace_id, a.run_id, a.session_id, a.automation_run_id, a.name, a.format, a.size,
-      a.sha256, a.source_path, a.created_at, coalesce(s.project_id, t.project_id) AS project_id,
+      a.sha256, a.source_path, a.created_at, ${artifactProject} AS project_id,
       coalesce(t.id, linked.id, c.id) AS source_run_id, coalesce(t.title, linked.title, s.title) AS run_title
     FROM artifacts a
     LEFT JOIN p1_runs c ON c.id = a.run_id
     LEFT JOIN p2_runs t ON t.id = a.automation_run_id
     LEFT JOIN p1_sessions s ON s.id = a.session_id AND s.workspace_id = a.workspace_id
     LEFT JOIN p2_runs linked ON linked.execution_id=c.id
-    WHERE a.id = $1 AND a.workspace_id = $2
-      AND (coalesce(c.status,t.status)='completed' OR (c.status='failed' AND c.error=ANY($3::text[])))
-  `, [id, workspaceId, budgetLimitErrors]);
+    WHERE a.workspace_id = $1
+      AND (coalesce(c.status,t.status)='completed' OR (c.status='failed' AND c.error=ANY($2::text[])))`;
+
+export async function getArtifact(workspaceId, id, client = database()) {
+  const { rows: [artifact] } = await client.query(`${publishedArtifact} AND a.id = $3`,
+    [workspaceId, budgetLimitErrors, id]);
   if (!artifact) throw new RequestError("notFound", 404);
   return artifact;
 }
 
-export async function artifactCatalog(workspaceId, projectId, includeUnassigned) {
+export async function findArtifactByName(workspaceId, projectId, name, client) {
+  if (typeof name !== "string" || !namePattern.test(name)) throw new RequestError("notFound", 404);
+  const { rows: [artifact] } = await client.query(`${publishedArtifact}
+    AND a.name = $3 AND (${artifactProject} = $4 OR ${artifactProject} IS NULL)
+    ORDER BY (${artifactProject} IS NULL), a.created_at DESC, a.id LIMIT 1`,
+  [workspaceId, budgetLimitErrors, name, projectId ?? null]);
+  if (!artifact) throw new RequestError("notFound", 404);
+  return artifact;
+}
+
+export function artifactInputPath({ id, name }) {
+  return `/tmp/artifact-inputs/${id}/${name}`;
+}
+
+export async function artifactCatalog(workspaceId, projectId, includeUnassigned, name = "") {
   if (projectId && !(await database().query("SELECT FROM p5_projects WHERE id=$1 AND workspace_id=$2",
     [projectId, workspaceId])).rowCount) throw new RequestError("notFound", 404);
   const { rows } = await database().query(`
@@ -154,7 +171,8 @@ export async function artifactCatalog(workspaceId, projectId, includeUnassigned)
       AND (coalesce(c.status,t.status)='completed' OR (c.status='failed' AND c.error=ANY($4::text[])))
       AND (coalesce(s.project_id,t.project_id)=$2
         OR ($3 AND coalesce(s.project_id,t.project_id) IS NULL))
-    ORDER BY a.created_at DESC, a.id LIMIT 200`, [workspaceId, projectId, includeUnassigned, budgetLimitErrors]);
+      AND ($5 = '' OR strpos(lower(a.name), lower($5)) > 0)
+    ORDER BY a.created_at DESC, a.id LIMIT 200`, [workspaceId, projectId, includeUnassigned, budgetLimitErrors, name]);
   return rows;
 }
 

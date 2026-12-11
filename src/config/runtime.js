@@ -30,6 +30,7 @@ export async function recordRunConfig(client, table, run, config, use) {
     context7Credential: use.context7Credential ?? null,
     tools: config.tools,
     capabilities: config.capabilities,
+    ...(run.approval_mode && { approvalMode: run.approval_mode }),
   };
   await client.query(`UPDATE ${table} SET config_snapshot=coalesce(config_snapshot,$2::jsonb) WHERE id=$1`,
     [run.id, JSON.stringify(snapshot)]);

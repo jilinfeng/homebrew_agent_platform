@@ -54,9 +54,32 @@ export async function testExecution({ http, json, chat, chatRun, eventually, own
   await http(`${artifact}/${original.id}/download`, { ...ownerB, expect: 404 });
 
   const second = await submit([read, write("report.csv", v2), publish("report.csv", "report.csv")]);
-  assert.equal((await finish(second)).artifacts[0].sha256, sha(v2));
+  const newer = (await finish(second)).artifacts[0];
+  assert.equal(newer.sha256, sha(v2));
   assert.equal(await (await http(`${artifact}/${original.id}/download`, ownerA)).text(), v1);
   assert.equal((await json(file("preview", "east/report.csv"), ownerA)).rows[1][1], "one");
+  const namedInput = `/tmp/artifact-inputs/${newer.id}/report.csv`;
+  const byName = await submit([
+    { name: "import_artifact", args: { name: "report.csv" }, expect: namedInput },
+    { name: "read", args: { name: namedInput }, expect: "version,two" },
+  ]);
+  assert.equal((await finish(byName)).answer, "P5 sandbox scenario passed");
+  const unassigned = await chat(ownerA.account, fixture([
+    { name: "import_artifact", args: { name: "report.csv" }, expect: "notFound" },
+  ]));
+  assert.equal((await finish(unassigned)).answer, "P5 sandbox scenario passed");
+  assert.deepEqual((await json(`${artifact}?project=${project.id}&inputs=1&q=REPORT.CSV`, ownerA)).map(({ id }) => id),
+    [newer.id, original.id]);
+  const automatic = await submit([
+    { name: "bash", args: { command: "printf 'sandbox check'" }, expect: "sandbox check" },
+    write("input.txt", "auto updated"),
+    { name: "read", args: { name: "input.txt" }, expect: "auto updated" },
+  ], { approvalMode: "auto" });
+  const automaticResult = await finish(automatic);
+  assert.equal(automaticResult.answer, "P5 sandbox scenario passed");
+  assert.deepEqual(automaticResult.approvalRecords.map(({ tool, outcome }) => ({ tool, outcome })),
+    [{ tool: "bash", outcome: "autoApproved" }, { tool: "write", outcome: "autoApproved" }]);
+  assert.equal((await json(`${route}/preview?path=east/input.txt`, ownerA)).content, "east input");
   for (const [options, expect] of [[{ projectId: other.id, workDir }, 404], [{ projectId: project.id, workDir: "../west" }, 400],
     [{ projectId: project.id, workDir: "missing" }, 404], [{ artifactIds: [original.id] }, 404]]) {
     await http("/api/chat", { ...ownerA, expect, data: { id: randomUUID(), runId: randomUUID(), model: "qwen", prompt: "test", ...options } });

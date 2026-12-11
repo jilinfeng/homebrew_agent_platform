@@ -23,8 +23,10 @@ export const GET = workbenchHandler(async (request, workspaceId, { parts }) => {
   if (resource === "artifacts" && parts.length === 1) {
     const query = new URL(request.url).searchParams;
     const project = query.get("project");
+    const name = query.get("q")?.trim() ?? "";
     if (project !== null && !uuid.test(project)) throw new RequestError("notFound", 404);
-    return json(await artifactCatalog(workspaceId, project, !project || query.has("inputs")));
+    if (name.length > 120 || name.includes("\0")) throw new RequestError("invalidArtifactRequest", 400);
+    return json(await artifactCatalog(workspaceId, project, !project || query.has("inputs"), name));
   }
   if (resource === "artifacts" && uuid.test(id || "")) {
     if (parts.length === 2) {

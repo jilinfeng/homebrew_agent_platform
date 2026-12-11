@@ -132,7 +132,7 @@ export function ArtifactPreview({ id, locale, api, markdownComponents, onUse }) 
       </div>
       {detail && <footer className="artifact-dialog-footer artifact-actions"><DownloadLink id={id} copy={copy} /><CopyLink id={id} copy={copy} />
         {onUse && <button className="artifact-action" type="button" onClick={() => onUse(detail)}>
-          {locale === "en" ? "Use as input" : "用作输入"}</button>}
+          {locale === "en" ? "Attach file" : "添加此文件"}</button>}
       </footer>}
     </section>
   );
