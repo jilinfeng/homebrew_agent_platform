@@ -12,6 +12,8 @@ Agent工作台在「专家与技能」中提供技能、连接器和记忆三个
 
 ## Compose 与脚本环境
 
+下列配置用于已登记的脚本。启用 P5 聊天文件与命令工具时，按发布手册补充宿主暂存和工作卷配置。 [聊天沙箱宿主配置](gitflow-and-deploy.md#聊天沙箱宿主配置)
+
 常规 Web、Worker 和 PostgreSQL 使用原有 Compose 配置，启动时执行 P3 迁移。脚本模式需要额外的 x86_64 Linux 主机环境，包含 UID 1000 的 Docker 操作账号、systemd 用户管理器、cgroup v2 和开机已加载的 `bwrap` AppArmor 配置。Bubblewrap 固定为 Debian `0.8.0-2+deb12u1`，脚本镜像使用 Node.js `22.22.0`。在该账号下从项目目录启动。
 
 ```bash

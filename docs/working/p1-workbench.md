@@ -1,10 +1,10 @@
 # P1 Agent工作台
 
-Agent工作台支持中英文切换、最近会话、按标题和消息内容搜索、模型切换及工作区文件。会话保存在服务端，可以在不同设备登录同一个账号后继续。界面语言保存在当前浏览器，新的回复默认使用所选语言。定时任务在 P2 接入，专家与技能、资料库入口显示「待上线」。 [P2 任务使用方式](p2-automation.md)
+Agent工作台支持中英文切换、最近会话、按标题和消息内容搜索、模型切换及工作区文件。会话保存在服务端，可以在不同设备登录同一个账号后继续。界面语言保存在当前浏览器，新的回复默认使用所选语言。登录后可以切换获授权的工作区。 [后台任务使用方式](p2-automation.md) · [工作区技能、记忆及连接器](p3-capabilities.md)
 
 ## Compose 启动
 
-复制 `.env.example` 为 `.env`，设置 PostgreSQL 密码、`BETTER_AUTH_SECRET` 和浏览器实际访问的 `BETTER_AUTH_URL`。用 `openssl rand -hex 32` 生成独立的登录密钥。Compose 默认只监听宿主机回环地址。跨设备访问时由 HTTPS 入口转发到 Web 容器，并将 `BETTER_AUTH_URL` 设置为浏览器所用的 HTTPS 地址。
+复制 `.env.example` 为 `.env`，分别设置 `POSTGRES_PASSWORD`、`WORKBENCH_WEB_DB_PASSWORD` 和 `WORKBENCH_WORKER_DB_PASSWORD`，以及 `BETTER_AUTH_SECRET` 和浏览器实际访问的 `BETTER_AUTH_URL`。三项数据库密码各自独立。用 `openssl rand -hex 32` 生成独立的登录密钥。Compose 默认只监听宿主机回环地址。跨设备访问时由 HTTPS 入口转发到 Web 容器，并将 `BETTER_AUTH_URL` 设置为浏览器所用的 HTTPS 地址。
 
 ```sh
 docker compose --profile web up --build -d
@@ -23,18 +23,28 @@ unset account_password
 
 ## 模型和文件
 
-| 模型或能力 | Worker 配置 |
+| 模型或能力 | 工作区配置 |
 | --- | --- |
-| DeepSeek | `DEEPSEEK_API_KEY` |
-| GLM 中国区 Coding Plan | `ZAI_CODING_CN_API_KEY`，默认端点为 `https://open.bigmodel.cn/api/coding/paas/v4` |
-| Qwen | `QWEN_BASE_URL`、`QWEN_MODEL` 和可选的 `QWEN_API_KEY`。Docker Desktop 默认通过 `host.docker.internal:8000` 访问本机 Qwen。 |
-| Search 与 Fetch | 使用 Worker 的 DeepSeek 凭据，可由已配置的聊天模型调用。 |
+| DeepSeek | 导入 `deepseek` 模型凭据。 |
+| GLM 中国区 Coding Plan | 导入 `glm` 模型凭据。默认端点为 `https://open.bigmodel.cn/api/coding/paas/v4`。 |
+| Qwen | 使用 `QWEN_BASE_URL` 和 `QWEN_MODEL` 设置推理端点。如果端点需要密钥，导入 `qwen` 模型凭据。 |
+| Search 与 Fetch | 使用当前工作区的 DeepSeek 凭据，可由已配置的聊天模型调用。 |
+
+首次登录生成工作区后，由部署账号按工作区导入授权的模型凭据。Web、Worker 和迁移服务使用同一个至少 32 字符的 `P3_CREDENTIAL_SECRET` 保护凭据。使用发布 Compose 时，给以下命令附上该实例的 Compose 配置和环境文件。
+
+```sh
+read 'workspace_id?工作区 ID：'
+read -rs 'model_key?模型密钥：'
+printf '%s\n' "$model_key" | docker compose --profile web run --rm --no-deps -T \
+  migrate import-model-credential "$workspace_id" deepseek
+unset workspace_id model_key
+```
 
 聊天输入框的模型旁可以选思考强度。DeepSeek 提供关闭、低、高、最高，GLM 提供低、高、最高。Qwen 提供开关，需要端点支持 `chat_template_kwargs.enable_thinking`。模型回传的思考内容会在回复上方实时展开，答案开始输出时自动收起，之后可以点开回看。
 
 每轮回复下方显示供应商回传的 token 用量和本轮耗时。输入包含缓存命中及缓存写入的 token，缓存命中率按本轮所有模型调用的缓存命中 token 除以总输入 token 计算。供应商缺少缓存数据时会显示「缓存命中率未回传」。
 
-模型凭据通过 Worker 服务环境注入。项目的 `keys/` 目录排除在 Git 和 Docker 构建上下文之外。工作区工具只能访问当前已授权工作区的文件目录。右上角文件入口支持上传和下载 TXT、Markdown、CSV、JSON，单文件上限 64 KB。聊天可以列出、读取和写入这些工作区文件。文件名不支持目录。工作台校验文件名、实际目录、符号链接和硬链接，下载再次核对调用者在工作区的成员权限。
+右上角文件入口支持上传和下载 TXT、Markdown、CSV、JSON，单文件上限 64 KB，文件名不支持目录。聊天可显式导入获授权的工作区文件，并在用户要求保存时回写。项目会话使用所属项目的工作目录，文件和命令工具在宿主监督程序提供的沙箱内执行。下载会再次核对调用者在工作区的成员权限。 [聊天沙箱宿主配置](gitflow-and-deploy.md#聊天沙箱宿主配置)
 
 在普通对话里要求生成静态 HTML、CSV、Markdown、TXT 或 JSON 时，可以在回复下方预览、下载和复制文件链接。每轮最多交付八个文件，每个文件最大 256 KiB。HTML 预览在工作台的隔离框架内打开。下载提供原文件，复制的链接需登录所属工作区。
 
