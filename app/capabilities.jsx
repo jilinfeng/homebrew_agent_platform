@@ -1,5 +1,6 @@
 "use client";
 
+import Connectors from "./connectors.jsx";
 import ReactMarkdown from "react-markdown";
 import { useEffect, useState } from "react";
 import { capabilityCopy } from "./capability-copy.js";
@@ -60,7 +61,7 @@ function Skills({ skills, copy, busy, mutate, refresh }) {
         options={["references", "assets", "scripts"].map((directory) => ({ value: directory, label: directory }))} />
       <button type="submit" className="automation-primary" disabled={busy}>{copy.save}</button>
     </form>}
-    {skills.length ? <ul className="automation-list">{skills.map((skill) => (
+    {skills.length ? <ul className="automation-list capability-skills">{skills.map((skill) => (
       <li key={skill.id} className="automation-card">
         <div className="automation-row">
           <div>
@@ -81,18 +82,6 @@ function Skills({ skills, copy, busy, mutate, refresh }) {
       </li>
     ))}</ul> : <p className="automation-empty">{copy.noSkills}</p>}
   </>;
-}
-
-function Connection({ connection, copy, busy, mutate, api }) {
-  return <div className="capability-connection">
-    <h2>Context7</h2>
-    <p>{copy.contextDescription}</p>
-    <div className="capability-attachments">{connection.tools.map((tool) => <code key={tool}>{tool}</code>)}</div>
-    <p>{connection.enabled ? copy.enabled : connection.hasCredential ? copy.disabled : copy.credentialMissing}</p>
-    <p>{copy.managedByAdmin}</p>
-    <button type="button" className="automation-button" disabled={busy || !connection.enabled}
-      onClick={() => mutate(() => api(endpoint + "/context7/check", { data: {} }), "connected")}>{copy.checkConnection}</button>
-  </div>;
 }
 
 function MemorySettings({ api, project, locale, busy, mutate }) {
@@ -272,10 +261,9 @@ function Markdown({ text }) {
   </div>;
 }
 
-export default function Capabilities({ api, locale, capabilities, reload, projects = [] }) {
+export default function Capabilities({ api, locale, capabilities, reload, onUse, projects = [] }) {
   const copy = capabilityCopy[locale];
   const [tab, setTab] = useState("skills");
-  const [connection, setConnection] = useState(null);
   const [project, setProject] = useState("");
   const memoryPath = project ? `memory?projectId=${project}` : "memory";
   const [memories, setMemories] = useState(null);
@@ -284,13 +272,11 @@ export default function Capabilities({ api, locale, capabilities, reload, projec
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (tab === "skills") return;
+    if (tab !== "memory") return;
     const controller = new AbortController();
-    const resource = tab === "memory" ? memoryPath : "context7";
-    api(`${endpoint}/${resource}`, { signal: controller.signal }).then((data) => {
+    api(`${endpoint}/${memoryPath}`, { signal: controller.signal }).then((data) => {
       if (controller.signal.aborted) return;
-      if (tab === "memory") setMemories(data);
-      else setConnection(data);
+      setMemories(data);
     }, (failure) => { if (!controller.signal.aborted) setError(failure.message); });
     return () => controller.abort();
   }, [api, tab, memoryPath]);
@@ -311,16 +297,15 @@ export default function Capabilities({ api, locale, capabilities, reload, projec
   }
 
   async function refresh(url, options) {
-    const result = await api(url, options);
+    await api(url, options);
     if (tab === "skills") await reload();
     else if (tab === "memory") setMemories(await api(endpoint + "/" + memoryPath));
-    else setConnection(result);
   }
 
   return <div className="automation-view">
-    <section className="automation-content" aria-labelledby="capability-title">
+    <section className="automation-content capability-center" aria-labelledby="capability-title">
       <div className="automation-heading"><h1 id="capability-title">{copy.title}</h1></div>
-      <div className="automation-tabs">
+      <div className="automation-tabs capability-nav" role="group" aria-label={copy.title}>
         {["skills", "connectors", "memory"].map((item) => <button type="button" key={item} className="automation-button"
           disabled={busy} aria-pressed={tab === item} onClick={() => { setTab(item); setError(""); setMessage(null); }}>{copy[item]}</button>)}
       </div>
@@ -329,7 +314,7 @@ export default function Capabilities({ api, locale, capabilities, reload, projec
       {tab === "skills" ? (capabilities
         ? <Skills skills={capabilities.skills} copy={copy} busy={busy} mutate={mutate} refresh={refresh} />
         : <p className="automation-empty">{copy.loading}</p>)
-        : tab === "connectors" ? (connection && <Connection connection={connection} copy={copy} busy={busy} mutate={mutate} api={api} />)
+        : tab === "connectors" ? <Connectors api={api} copy={copy} onUse={onUse} />
         : memories && <Memory api={api} locale={locale} projects={projects} project={project} selectProject={(id) => { setMemories(null); setProject(id); }} memories={memories} copy={copy} busy={busy} mutate={mutate} refresh={refresh} />}
     </section>
   </div>;

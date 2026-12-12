@@ -1,3 +1,5 @@
+import { verifySidebar } from "./verify-sidebar.mjs";
+import { verifyConnectors } from "./verify-connectors.mjs";
 import { testMemory } from "./verify-memory.mjs";
 import { testChatImages } from "./verify-chat-images.mjs";
 import { testOperations } from "./verify-operations.mjs";
@@ -245,6 +247,9 @@ const initialized = await Promise.all(Array.from({ length: 4 }, () => json("/api
 assert.ok(initialized[0].id && initialized.every(({ id }) => id === initialized[0].id));
 assert.notEqual(initialized[0].id, a.workspaceId);
 assert.notEqual(initialized[0].id, b.workspaceId);
+const unconfigured = await json("/api/capabilities/context7", { account: "fresh" });
+assert.equal(unconfigured.status, "missing");
+assert.equal(unconfigured.manageUrl, null);
 assert.deepEqual(await json("/api/workspace", ownerA), { id: a.workspaceId });
 assert.deepEqual(await json("/api/workspace", ownerB), { id: b.workspaceId });
 const foreignSelection = { ...ownerA, headers: { "x-workbench-workspace": b.workspaceId } };
@@ -419,6 +424,10 @@ try {
     sessions.set("ops", cookie.split(";")[0]);
     await http("/api/admin/workspaces", { account: "ops" });
   };
+  if (process.env.P5_TEST_CHROME) {
+    await verifySidebar();
+    await verifyConnectors();
+  }
   await testMemory({ http, json, chat, chatRun, eventually, ownerA, ownerB });
   await evaluate("approvalRecovery", (onEvaluationRun) => testToolApprovals({
     http, json, chat, chatRun, eventually, ownerA, ownerB, workspaceId: a.workspaceId, onEvaluationRun,
@@ -469,6 +478,10 @@ try {
     }
   }
   await authenticateOperator();
+  const adminConnector = await json("/api/capabilities/context7", {
+    headers: { cookie: [sessions.get("owner-a"), sessions.get("ops")].join("; ") },
+  });
+  assert.equal(adminConnector.manageUrl, `/admin/configuration?workspace=${a.workspaceId}&tab=mcp`);
   await testConfiguration({ http, json, chat, chatRun, eventually, a, b, ownerA, ownerB });
   await testUsage({ http, json, chat, chatRun, eventually, a, b, ownerA, ownerB, scriptRun: runB.id });
   await evaluate("resourceRecovery", (onEvaluationRun) => testResources({

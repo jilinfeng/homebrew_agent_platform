@@ -1,4 +1,5 @@
 import "./workbench.css";
+import "./capabilities.css";
 import "./projects.css";
 import { brandName, defaultLocale } from "./i18n.js";
 
