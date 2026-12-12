@@ -105,8 +105,8 @@ export function createUsageMeter(client, kind, run) {
       const signal = options?.signal;
       signal?.throwIfAborted();
       let memory;
-      if (prepareContext) context = await prepareContext(context, model, (prompt, guidance) => {
-        memory = measureMemory(context, prompt, guidance);
+      if (prepareContext) context = await prepareContext(context, model, (prompt, guidance, prepared = context) => {
+        memory = measureMemory(prepared, prompt, guidance);
       });
       const inputEstimate = tokenEstimate(context, model);
       const ticket = await reserve("model", randomUUID(), null, inputEstimate, options?.maxTokens ?? model.maxTokens);

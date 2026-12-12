@@ -9,6 +9,7 @@ import { searchMemories, validateMemory } from "../src/capabilities/memory.js";
 import { rawDatabase, withDatabaseScope } from "../src/database/client.js";
 import { prepareMemory } from "../src/capabilities/memory-runtime.js";
 import { memoryEndpoint } from "../src/capabilities/memory-settings.js";
+import { activeTools } from "../src/usage/memory.js";
 
 async function temporaryMemoryRoot(t) {
   const root = await mkdtemp(join(tmpdir(), "w6-store-"));
@@ -79,6 +80,13 @@ test("chat prompt recalls personal and current project memories only", async (t)
       const read = await invoke(memory, "memory_read", { scope: "project", id: rows.get(project).id });
       assert.equal(read.content, managing || i < 2 ? "甲项目" : undefined);
     }
+    const profile = {};
+    memory.bind(profile);
+    const request = { tools: [memory.tools[0]], messages: [{ role: "system", toolsAdded: memory.tools.slice(1) }] };
+    const prepared = await profile.prepareContext(request, { contextWindow: 16384, input: ["text"] });
+    assert.deepEqual(activeTools(prepared).map((t) => t.name), managing
+      ? ["memory_search", "memory_read", "memory_edit"] : ["memory_edit"]);
+    assert.equal(activeTools(request).length, 3);
   }
   settings.excluded = [project];
   assert.deepEqual((await load(project, true)).tools, []);

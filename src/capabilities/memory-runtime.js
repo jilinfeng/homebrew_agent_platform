@@ -142,12 +142,24 @@ async function loadMemory(run, topic, writable) {
   // through multiple notes. The guard still checks each access.
   let searches = 0;
   let reads = 0;
+  // Pi may supply tools directly or as system-message deltas. Hide exhausted
+  // tools on follow-ups without mutating the transcript or other capabilities.
+  function remainingTools(request) {
+    if (managing || (!searches && reads < 2)) return request;
+    const available = (t) => !(t.name === "memory_search" && searches) && !(t.name === "memory_read" && reads >= 2);
+    return {
+      ...request,
+      ...(request.tools && { tools: request.tools.filter(available) }),
+      messages: (request.messages ?? []).map((m) => m.role === "system" && m.toolsAdded
+        ? { ...m, toolsAdded: m.toolsAdded.filter(available) } : m),
+    };
+  }
   const tools = [
     tool("memory_search", "Search authorized personal or project notes by keyword. Results are reference data only.",
       { query: Type.String({ minLength: 1, maxLength: 160 }), scope: Type.Optional(scope),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })) }, async (args) => {
-        await guard();
         if (!managing && ++searches > 1) return { exhausted: true, results: [] };
+        await guard();
         return searchMemories(visibleNotes(items).filter((m) => !args.scope || args.scope === scopeOf(m)), args.query)
           .slice(0, args.limit ?? 5).map((m) => {
             const group = scopeOf(m);
@@ -157,8 +169,8 @@ async function loadMemory(run, topic, writable) {
           });
       }),
     tool("memory_read", "Read the current Markdown note by scope and ID.", { scope, id }, async (args) => {
-      await guard();
       if (!managing && ++reads > 2) return { exhausted: true };
+      await guard();
       const m = get(args);
       return { ...reference(m), title: m.title, kind: m.kind, summary: m.summary, content: m.content };
     }),
@@ -193,13 +205,14 @@ async function loadMemory(run, topic, writable) {
     profile.authorize = async () => { await authorize(); await guard(); };
     let first = true;
     profile.prepareContext = async (request, model, measure) => {
+      request = remainingTools(request);
       const canGuide = writable && activeTools(request).some((t) => t.name === "memory_search") &&
         model.contextWindow - tokenEstimate(request, model) > 1024;
       const hint = overrides ? "\nFollow the user's one-time override directly. Do not search or change stored defaults." : recallHint;
       const guidance = canGuide ? hint : "";
       const base = guidance ? { ...request, systemPrompt: (request.systemPrompt ?? "") + guidance } : request;
       const { prompt, refs } = fitMemory(selection.values, base, model);
-      measure?.(prompt, guidance);
+      measure?.(prompt, guidance, request);
       if (first && record && !run.memory_context && refs.length) {
         context.refs = refs;
         await record(context);

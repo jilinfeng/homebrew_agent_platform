@@ -157,7 +157,11 @@ async function stubs(spool, port, mode) {
       const text = (item) => typeof item.content === "string" ? item.content : item.content?.map(({ text }) => text).join("");
       const mismatch = results.findIndex((item, index) => steps[index]?.expect !== undefined && !text(item)?.includes(steps[index].expect));
       const authorized = request.headers.authorization === `Bearer synthetic-model-${scenario.account}`;
-      const hasTools = scenario.present?.every((name) => tools?.some(({ function: tool }) => tool.name === name)) ?? true;
+      const searched = steps.slice(0, results.length).some((step) => step.name === "memory_search");
+      const hasTools = scenario.present?.every((name) => {
+        const visible = tools?.some(({ function: tool }) => tool.name === name);
+        return searched && name === "memory_search" ? !visible : visible;
+      }) ?? true;
       const lacksTools = scenario.absent?.every((name) => !tools?.some(({ function: tool }) => tool.name === name)) ?? true;
       const marker = "w6-private-marker";
       const memoryOk = (!scenario.requireMemory || results.length > 0 || messages.some((m) =>
