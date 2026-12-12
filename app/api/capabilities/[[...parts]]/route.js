@@ -2,7 +2,7 @@ import { memorySettings, updateMemorySettings } from "../../../../src/capabiliti
 import { RequestError, uuid } from "../../../../src/workbench/request.js";
 import { json, requestJson, workbenchHandler } from "../../../../src/workbench/http.js";
 import { importSkill, listSkills, skillAttachment, toggleSkill } from "../../../../src/capabilities/skills.js";
-import { deleteMemory, listMemories, saveMemory } from "../../../../src/capabilities/memory.js";
+import { deleteMemory, listMemories, manageMemory, manageScope, saveMemory } from "../../../../src/capabilities/memory.js";
 import { checkContext7, context7Settings } from "../../../../src/capabilities/mcp.js";
 import { scriptSettings } from "../../../../src/capabilities/scripts.js";
 import { runtimeConfig, workbenchModelOptions } from "../../../../src/config/runtime.js";
@@ -35,6 +35,7 @@ export const GET = workbenchHandler(async (request, workspaceId, { parts = [] })
 
 export const POST = workbenchHandler(async (request, workspaceId, { parts = [] }) => {
   if (parts.length === 1 && parts[0] === "skills") return json(await importSkill(workspaceId, await requestJson(request, 400000)), 201);
+  if (parts.length === 1 && parts[0] === "memory-scope") return json(await manageScope(workspaceId, await requestJson(request, 1000000)));
   if (parts.length === 1 && parts[0] === "memory") return json(await saveMemory(workspaceId, null, await requestJson(request, 100000)), 201);
   if (parts.length === 2 && parts[0] === "context7" && parts[1] === "check") {
     if (!(await context7Settings(workspaceId)).enabled) throw new RequestError("connectionDisabled", 409);
@@ -50,7 +51,10 @@ export const PATCH = workbenchHandler(async (request, workspaceId, { parts = [] 
     await toggleSkill(workspaceId, id, (await requestJson(request, 200))?.enabled);
     return json({ ok: true });
   }
-  if (parts.length === 2 && resource === "memory" && uuid.test(id)) return json(await saveMemory(workspaceId, id, await requestJson(request, 100000)));
+  if (parts.length === 2 && resource === "memory" && uuid.test(id)) {
+    const input = await requestJson(request, 100000);
+    return json(await (input?.action ? manageMemory(workspaceId, id, input) : saveMemory(workspaceId, id, input)));
+  }
   if (parts.length === 1 && resource === "context7") throw new RequestError("managedByAdmin", 403);
   throw new RequestError("notFound", 404);
 }, { mutation: true });

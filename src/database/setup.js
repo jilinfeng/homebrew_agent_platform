@@ -1,3 +1,5 @@
+import { lifecycle } from "../capabilities/memory-lifecycle.js";
+import { candidate } from "../capabilities/memory-extraction.js";
 import { migrateMemories } from "../capabilities/memory-files.js";
 import { getMigrations } from "better-auth/db/migration";
 import { readFile } from "node:fs/promises";
@@ -52,6 +54,24 @@ async function configureRuntimeRoles(client) {
       }
     }
   });
+}
+
+// Older organizers kept only a note-level flag, even after its explicit source was deleted.
+async function migrateEvidence(db) {
+  await db.query("ALTER TABLE p3_memories ADD COLUMN explicit_evidence uuid[] NOT NULL DEFAULT '{}'");
+  const { rows } = await db.query("SELECT id,workspace_id,project_id,kind,evidence FROM p3_memories WHERE standing");
+  for (const note of rows) {
+    const { rows: sources } = await db.query(`SELECT id,created_at,session_id,prompt FROM p1_runs
+      WHERE workspace_id=$1 AND id=ANY($2)`, [note.workspace_id, note.evidence]);
+    for (const row of sources) row.explicit = candidate(row.prompt, note.project_id)?.explicit;
+    const life = lifecycle(note.kind, sources, note);
+    const insufficient = !life?.standing && new Set(sources.map((r) => r.session_id)).size < 2;
+    await db.query(`UPDATE p3_memories SET explicit_evidence=$2,standing=$3,
+      stage=CASE WHEN stage='archived' THEN stage ELSE $4 END,
+      deadline=CASE WHEN stage='archived' THEN deadline WHEN $5 THEN now() ELSE $6 END
+      WHERE id=$1`, [note.id, life?.explicitEvidence ?? [], life?.standing ?? false,
+      life?.stage ?? "active", insufficient, life?.deadline ?? null]);
+  }
 }
 
 async function applyMigration(client, version, file, prepare) {
@@ -171,6 +191,12 @@ try {
       }
       if (!applied.has("memory-organizer-target.sql")) {
         await applyMigration(client, "memory-organizer-target.sql", "./migrations/memory-organizer-target.sql");
+      }
+      if (!applied.has("memory-lifecycle.sql")) {
+        await applyMigration(client, "memory-lifecycle.sql", "./migrations/memory-lifecycle.sql");
+      }
+      if (!applied.has("memory-evidence.sql")) {
+        await applyMigration(client, "memory-evidence.sql", "./migrations/memory-evidence.sql", migrateEvidence);
       }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`

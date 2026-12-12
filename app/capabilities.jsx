@@ -141,7 +141,21 @@ function Memory({ api, locale, memories, copy, busy, mutate, refresh, projects, 
   const [query, setQuery] = useState("");
   const [preview, setPreview] = useState(false);
   const choose = (item) => { setDraft(item); setPreview(false); };
-  const filtered = memories.filter((m) => [m.title, m.content, m.summary, copy.kinds[m.kind]].join(" ")
+  const zh = locale === "zh-CN";
+  const [archived, setArchived] = useState(false);
+  const [neverLearn, setNeverLearn] = useState(false);
+  const scopeName = projects.find((p) => p.id === project)?.name || copy.personal;
+  const scopeAction = (data) => mutate(() => refresh(endpoint + "/memory-scope", {
+    method: "POST", data: { ...data, projectId: project || null },
+  }));
+  const stages = zh ? { active: "活跃", long: "长期", archived: "已归档" }
+    : { active: "Active", long: "Long-term", archived: "Archived" };
+  const isArchived = (item) => item.stage === "archived" || item.expired === true;
+  const count = memories.filter(isArchived).length;
+  const manage = (item, action) => mutate(() => refresh(endpoint + "/memory/" + item.id, {
+    method: "PATCH", data: { action, revision: item.revision, projectId: project || null },
+  }));
+  const filtered = memories.filter((item) => isArchived(item) === archived).filter((m) => [m.title, m.content, m.summary, copy.kinds[m.kind]].join(" ")
     .toLowerCase().includes(query.trim().toLowerCase()));
 
   function submit(event) {
@@ -158,7 +172,7 @@ function Memory({ api, locale, memories, copy, busy, mutate, refresh, projects, 
     <div className="automation-heading capability-subheading">
       <p>{copy.memoryHelp}</p>
       <button type="button" disabled={busy || !!draft} className="automation-primary"
-        onClick={() => choose({ locked: true, content: "" })}>{copy.addMemory}</button>
+        onClick={() => { setArchived(false); choose({ locked: true, content: "" }); }}>{copy.addMemory}</button>
     </div>
     <div className="automation-form">
       <WorkbenchPickerField label={copy.scope} value={project} disabled={busy || !!draft} onChange={selectProject}
@@ -166,6 +180,32 @@ function Memory({ api, locale, memories, copy, busy, mutate, refresh, projects, 
       <label>{copy.search}<input type="search" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
     </div>
     <MemorySettings api={api} project={project} locale={locale} busy={busy} mutate={mutate} />
+    <div className="automation-tabs">
+      <button type="button" className="automation-button" aria-pressed={!archived} disabled={busy || !!draft}
+        onClick={() => setArchived(false)}>{zh ? "使用中" : "In use"} · {memories.length - count}</button>
+      <button type="button" className="automation-button" aria-pressed={archived} disabled={busy || !!draft}
+        onClick={() => setArchived(true)}>{zh ? "归档" : "Archive"} · {count}</button>
+    </div>
+    <details className="memory-management">
+      <summary>{zh ? "遗忘与清理" : "Forget and clear"} · {scopeName}</summary>
+      <label><input type="checkbox" checked={neverLearn} onChange={() => setNeverLearn(!neverLearn)} />
+        {zh ? "逐条删除时，禁止重新学习同一标题" : "Block learning the same title when deleting a note"}</label>
+      <div className="automation-controls">
+        <button type="button" className="automation-button" disabled={busy || !!draft} onClick={() => {
+          const title = window.prompt(zh ? "输入已禁止学习的完整标题" : "Enter the exact blocked title");
+          if (title?.trim()) void scopeAction({ action: "allow", title });
+        }}>{zh ? "按标题解除禁止" : "Unblock a title"}</button>
+        <button type="button" className="automation-button" disabled={busy || !!draft} onClick={() => {
+          if (window.confirm(zh ? `永久清空「${scopeName}」全部 ${memories.length} 条记忆（含归档和历史版本）？此操作无法撤销。`
+            : `Permanently clear all ${memories.length} notes, archives and old versions in ${scopeName}? This cannot be undone.`)) {
+            void scopeAction({ action: "clear", versions: memories.map((m) => [m.id, m.revision]) });
+          }
+        }}>{zh ? "清空本范围" : "Clear this scope"}</button>
+      </div>
+    </details>
+    {archived && <p className="automation-empty">{zh
+      ? "归档后停止召回，保留 90 天。恢复后转为锁定的长期记忆。"
+      : "Archived notes are excluded from recall for 90 days, then deleted. Restoring locks them as long-term notes."}</p>}
     {draft && <form key={draft.id || "new"} className="automation-form" onSubmit={submit}>
       <WorkbenchPickerField label={copy.memoryKind} name="kind" defaultValue={draft.kind || "preference"}
         options={Object.entries(copy.kinds).map(([value, label]) => ({ value, label }))} />
@@ -186,17 +226,26 @@ function Memory({ api, locale, memories, copy, busy, mutate, refresh, projects, 
     {filtered.length ? <ul className="automation-list">{filtered.map((memory) => (
       <li className="automation-card" key={memory.id}>
         <div className="automation-row">
-          <div><h2>{memory.title}</h2><p>{copy.kinds[memory.kind]} · v{memory.revision} · {memory.locked ? copy.locked : copy.unlocked}</p></div>
+          <div><h2>{memory.title}</h2><p>{stages[memory.stage]} · {copy.kinds[memory.kind]} · v{memory.revision} · {memory.locked ? copy.locked : copy.unlocked}</p></div>
           <div className="automation-controls">
-            <button type="button" disabled={busy || !!draft} className="automation-button" onClick={() => choose(memory)}>{copy.edit}</button>
+            {!archived && <button type="button" disabled={busy || !!draft} className="automation-button" onClick={() => choose(memory)}>{copy.edit}</button>}
+            {memory.canUndo && !archived && <button type="button" disabled={busy || !!draft} className="automation-button" onClick={() => {
+              if (window.confirm(zh ? "撤销最近一次自动纠正，并锁定恢复的内容？" : "Undo the last automatic correction and lock the restored text?")) void manage(memory, "undo");
+            }}>{zh ? "撤销自动纠正" : "Undo correction"}</button>}
+            <button type="button" disabled={busy || !!draft || (memory.stage === "archived" && memory.expired)}
+              className="automation-button" onClick={() => manage(memory, archived ? "restore" : "archive")}>
+              {archived ? (zh ? "恢复" : "Restore") : (zh ? "归档" : "Archive")}</button>
             <button type="button" disabled={busy || !!draft} className="automation-button" onClick={() => {
-              if (window.confirm(copy.confirmDelete)) void mutate(() => refresh(`${endpoint}/memory/${memory.id}`, {
-                method: "DELETE", data: { revision: memory.revision, projectId: project || null },
+              if (window.confirm(copy.confirmDelete + (neverLearn ? (zh ? " 将同时禁止重新学习同一标题。" : " This title will be blocked.") : ""))) void mutate(() => refresh(`${endpoint}/memory/${memory.id}`, {
+                method: "DELETE", data: { revision: memory.revision, neverLearn, projectId: project || null },
               }));
             }}>{copy.remove}</button>
           </div>
         </div>
-        {memory.sourceRun && <small>{locale === "zh-CN" ? "自动整理 · 来源轮次 " : "Automatically saved · Source turn "}{memory.sourceRun}</small>}
+        {memory.sourceRun && <small>{zh ? "自动整理" : "Automatically saved"} · {memory.evidence.length}
+          {zh ? " 个会话支持" : " supporting sessions"} · {zh ? "最近来源轮次 " : "Latest source turn "}{memory.sourceRun}</small>}
+        {memory.deadline && <p>{memory.stage === "archived" ? (zh ? "清理日期" : "Purge date") : (zh ? "预计归档" : "Archive date")}
+          {" · "}{new Date(memory.deadline).toLocaleDateString(locale)}</p>}
         {memory.summary && <p>{memory.summary}</p>}
         {!memory.summary && new TextEncoder().encode(memory.content).length > 550 && <small>{locale === "zh-CN"
           ? "正文较长，建议添加短摘要，方便自动召回。仍可按关键词检索全文。"

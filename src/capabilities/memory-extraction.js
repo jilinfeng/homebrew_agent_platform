@@ -12,8 +12,8 @@ export function candidate(prompt, project) {
   const text = prompt.trim().normalize("NFKC").replace(/[。.!！]$/u, "").trim();
   if (text.length > 120 || unsafe.test(text) || !/^[\p{L}\p{N} 、,，-]+$/u.test(text)) return;
   if (/^(?:简体中文|中文|繁体中文|英语|英文)$/u.test(text)) return;
-  const explicit = /以后|今后|始终|默认|请记住|长期|统一|固定|一直|我喜欢|我偏好|always|by default/iu.test(text);
-  const plain = text.replace(/^(?:请记住[, ]*)?(?:这个项目|本项目|当前项目)?[, ]*/u, "");
+  const explicit = /改为|改用|更正|以后|今后|始终|默认|请记住|长期|统一|固定|一直|我喜欢|我偏好|always|by default/iu.test(text);
+  const plain = text.replace(/改为|改用/gu, "使用").replace(/^更正[, ]*/u, "").replace(/^(?:请记住[, ]*)?(?:这个项目|本项目|当前项目)?[, ]*/u, "");
   if (!project && /项目|工程/u.test(text)) return;
   for (const [title, pattern, template] of personal) {
     const match = plain.match(pattern);

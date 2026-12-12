@@ -6,7 +6,7 @@ import { modelBinding } from "../agent-runtime/model-credentials.js";
 import { modelProfile } from "../agent-runtime/pi-session.js";
 import { decryptCredential } from "./credentials.js";
 import { candidate, extractionBody, selectedEvidence } from "./memory-extraction.js";
-import { listMemories, memoryTopic, saveLearnedMemory } from "./memory.js";
+import { maintainScope, listMemories, memoryTopic, saveLearnedMemory } from "./memory.js";
 import { memorySettings, organizerModel } from "./memory-settings.js";
 
 async function consent(client, workspace, project, version) {
@@ -18,7 +18,7 @@ async function consent(client, workspace, project, version) {
 }
 
 async function ready(client, project, version) {
-  const { rows } = await client.query(`SELECT q.run_id,r.prompt,r.session_id,
+  const { rows } = await client.query(`SELECT q.run_id,r.prompt,r.session_id,r.created_at,
     q.queued <= now()-interval '24 hours' AS aged
     FROM memory_pending q JOIN p1_runs r ON r.id=q.run_id JOIN p1_sessions s ON s.id=r.session_id
     WHERE q.project_id IS NOT DISTINCT FROM $1 AND q.consent=$2 AND q.due<=now()
@@ -26,7 +26,7 @@ async function ready(client, project, version) {
       AND greatest(s.last_finished,s.updated_at)<=now()-interval '30 minutes'
       AND NOT EXISTS (SELECT FROM p1_runs active WHERE active.session_id=s.id AND active.status IN ('running','queued'))
       AND NOT EXISTS (SELECT FROM p2_runs a WHERE a.execution_id=r.id)
-    ORDER BY q.queued,q.run_id LIMIT 96`, [project, version]);
+    ORDER BY q.candidate,q.queued,q.run_id LIMIT 96`, [project, version]);
   return rows;
 }
 
@@ -34,27 +34,62 @@ function discard(client, ids) {
   return client.query("DELETE FROM memory_pending WHERE run_id=ANY($1)", [ids]);
 }
 
+async function barriers(client) {
+  const { rows } = await client.query("SELECT topic,cutoff,permanent FROM memory_blocks");
+  return new Map(rows.map((row) => [row.topic, row]));
+}
+
+function forbidden(blocks, project, item, created) {
+  const scope = blocks.get(memoryTopic(project, ""));
+  const topic = blocks.get(memoryTopic(project, item.title));
+  return (scope && created <= scope.cutoff) || (topic && (topic.permanent || !item.explicit || created <= topic.cutoff));
+}
+
 async function organize({ workspace, project }, signal) {
   const db = database();
+  // Rotate only scopes we actually visit, including idle or uncorroborated ones.
+  await db.query(`UPDATE memory_pending SET checked_at=clock_timestamp()
+    WHERE project_id IS NOT DISTINCT FROM $1 AND due<=now()`, [project]);
   const { version, organizer: model } = await memorySettings(workspace);
   if (!await consent(db, workspace, project, version)) return;
   const rows = await ready(db, project, version);
   if (!rows.length) return;
   const notes = await listMemories(workspace, project);
-  const titles = new Set(notes.map((note) => memoryTopic(project, note.title)));
-  const blocked = new Set((await db.query("SELECT topic FROM memory_blocks")).rows.map((row) => row.topic));
+  const blocked = await barriers(db);
   const skip = [];
   const groups = new Map();
   for (const row of rows) {
     const item = candidate(row.prompt, project);
-    if (!item || blocked.has(memoryTopic(project, item.title)) ||
-        titles.has(memoryTopic(project, item.title)) || notes.some((note) => note.content === item.content)) {
+    const topic = item && memoryTopic(project, item.title);
+    const matches = item ? notes.filter((m) => memoryTopic(project, m.title) === topic) : [];
+    const old = matches[0];
+    if (!item || forbidden(blocked, project, item, row.created_at) || matches.length > 1 ||
+        (old && (!old.sourceRun || old.locked || old.stage === "archived" || old.expired)) ||
+        (!old && notes.some((m) => m.content === item.content))) {
       skip.push(row.run_id);
       continue;
     }
-    const group = groups.get(item.title) ?? [];
-    group.push({ ...item, run: row.run_id, session: row.session_id, aged: row.aged });
-    groups.set(item.title, group);
+    const group = groups.get(topic) ?? [];
+    group.push({ ...item, id: old?.id, revision: old?.revision, same: old?.content === item.content,
+      run: row.run_id, session: row.session_id, aged: row.aged });
+    groups.set(topic, group);
+  }
+  async function apply(entry, revision) {
+    return saveLearnedMemory(workspace, { ...entry, projectId: project }, async (client, current) => {
+      signal.throwIfAborted();
+      if (!await consent(client, workspace, project, version)) return false;
+      const source = await client.query(`SELECT r.id,r.prompt,r.created_at FROM p1_runs r JOIN p1_sessions s ON s.id=r.session_id
+        JOIN p5_model_credentials k ON k.workspace_id=r.workspace_id AND k.enabled AND k.model=$3
+        WHERE r.id=ANY($1) AND s.project_id IS NOT DISTINCT FROM $2 AND r.status='completed'
+          AND NOT s.temporary AND NOT r.cancel_requested AND ($4::uuid IS NULL OR k.revision=$4)`,
+      [entry.runs, project, model, revision ?? null]);
+      if (source.rows.length !== entry.runs.length || source.rows.some((r) =>
+        candidate(r.prompt, project)?.content !== entry.content)) return false;
+      const limits = await barriers(client);
+      if (source.rows.some((r) => forbidden(limits, project, entry, r.created_at))) return false;
+      const topic = memoryTopic(project, entry.title);
+      if (current.some((m) => m.id !== entry.id && (memoryTopic(project, m.title) === topic || m.content === entry.content))) return false;
+    });
   }
   const entries = [];
   const sessions = new Set();
@@ -65,13 +100,29 @@ async function organize({ workspace, project }, signal) {
       continue;
     }
     const entry = group.find((m) => m.explicit) ?? group[0];
-    if (!entry.explicit && new Set(group.map((m) => m.session)).size < 2) {
-      if (entry.aged) skip.push(...group.map((m) => m.run));
+    entry.explicitRuns = group.filter((m) => m.explicit).map((m) => m.run);
+    entry.runs = group.map((m) => m.run);
+    if (entry.same) {
+      // Already validated content needs no inference to record a new supporting session.
+      await apply(entry);
+      skip.push(...entry.runs);
       continue;
+    }
+    if (entry.id && !entry.explicit) {
+      skip.push(...entry.runs);
+      continue;
+    }
+    if (!entry.explicit) {
+      await db.query("UPDATE memory_pending SET candidate=true WHERE run_id=ANY($1) AND NOT candidate", [entry.runs]);
+      if (new Set(group.map((m) => m.session)).size < 2) {
+        // Repetitions in one session must not crowd out new signals.
+        skip.push(...entry.runs.slice(1));
+        continue;
+      }
     }
     if (sessions.size >= 6 && !sessions.has(entry.session)) continue;
     sessions.add(entry.session);
-    entries.push({ ...entry, runs: group.map((m) => m.run) });
+    entries.push(entry);
   }
   if (skip.length) await discard(db, skip);
   const signals = entries.reduce((count, entry) => count + entry.runs.length, 0);
@@ -91,8 +142,9 @@ async function organize({ workspace, project }, signal) {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,421809))", [workspace]);
     if (!await consent(client, workspace, project, version)) return;
     const current = await ready(client, project, version);
+    const limits = await barriers(client);
     if (batch.some((entry) => !current.some((r) => r.run_id === entry.run &&
-        candidate(r.prompt, project)?.text === entry.text))) return;
+        candidate(r.prompt, project)?.text === entry.text && !forbidden(limits, project, entry, r.created_at)))) return;
     const { rows: [key] } = await client.query(`SELECT ciphertext,revision FROM p5_model_credentials
       WHERE workspace_id=$1 AND model=$2 AND enabled AND ciphertext IS NOT NULL`, [workspace, model]);
     if (!key) return;
@@ -127,22 +179,7 @@ async function organize({ workspace, project }, signal) {
     const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     if (Number.isSafeInteger(data.usage?.total_tokens) && data.usage.total_tokens > 0) tokens = data.usage.total_tokens;
     const keep = selectedEvidence(data.choices[0].message.content, batch);
-    for (const entry of keep) {
-      signal.throwIfAborted();
-      await saveLearnedMemory(workspace, { ...entry, projectId: project }, entry.run, async (client, current) => {
-        signal.throwIfAborted();
-        if (!await consent(client, workspace, project, version)) return false;
-        const source = await client.query(`SELECT r.prompt FROM p1_runs r JOIN p1_sessions s ON s.id=r.session_id
-          JOIN p5_model_credentials k ON k.workspace_id=r.workspace_id AND k.enabled AND k.model=$3 AND k.revision=$4
-          WHERE r.id=$1 AND s.project_id IS NOT DISTINCT FROM $2 AND r.status='completed'
-            AND NOT s.temporary AND NOT r.cancel_requested`, [entry.run, project, model, permit.revision]);
-        if (candidate(source.rows[0]?.prompt ?? "", project)?.text !== entry.text ||
-            current.some((m) => memoryTopic(project, m.title) === memoryTopic(project, entry.title) || m.content === entry.content) ||
-            (await client.query("SELECT FROM memory_blocks WHERE topic=$1", [memoryTopic(project, entry.title)])).rowCount) {
-          return false;
-        }
-      });
-    }
+    for (const entry of keep) await apply(entry, permit.revision);
     success = true;
     return "sent";
   } finally {
@@ -178,8 +215,22 @@ export async function checkMemories(signal) {
   }
 }
 
+export async function maintainMemories(signal) {
+  const { rows } = await rawDatabase().query("SELECT * FROM workbench_scope.memory_maintenance()");
+  for (const {workspace, project} of rows) {
+    if (signal.aborted) break;
+    await withDatabaseScope({ workspaceId: workspace }, () => maintainScope(workspace, project))
+      .catch(() => console.warn("Memory maintenance deferred"));
+  }
+}
+
 export async function runOrganizer(signal) {
-  while (organizerModel() && !signal.aborted) {
+  let nextSweep = 0;
+  while (!signal.aborted) {
+    if (Date.now() >= nextSweep) {
+      await maintainMemories(signal).catch(() => console.warn("Memory maintenance unavailable"));
+      nextSweep = Date.now() + 3600000;
+    }
     await delay(300000, undefined, { signal }).catch(() => {});
     await checkMemories(signal).catch(() => console.warn("Memory check unavailable"));
   }
