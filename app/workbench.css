@@ -137,10 +137,13 @@ input[type="file"]:disabled::file-selector-button { opacity: .65; cursor: defaul
 .assistant-content td, .assistant-content th { padding: 6px 9px; border: 1px solid var(--line); }
 .assistant-content blockquote { margin-left: 0; padding-left: 12px; border-left: 2px solid #adc4b0; color: var(--muted); }
 .assistant-content img { max-width: 100%; }
-.thinking-panel { margin: 0 0 10px; }
-.thinking-toggle {
+.turn-detail { margin: 0 0 10px; }
+.turn-detail:has(+ .turn-detail) { margin-bottom: 0; }
+.turn-detail-toggle {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  text-align: start;
   gap: 7px;
   min-height: 32px;
   padding: 3px 7px;
@@ -151,11 +154,11 @@ input[type="file"]:disabled::file-selector-button { opacity: .65; cursor: defaul
   font-size: 13px;
   font-weight: 600;
 }
-.thinking-toggle:hover { background: #eff2ec; color: var(--ink); }
-.thinking-toggle svg { transition: transform 150ms ease; }
-.thinking-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.turn-detail-toggle:hover { background: #eff2ec; color: var(--ink); }
+.turn-detail-toggle svg { transition: transform 150ms ease; }
+.turn-detail-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
 .thinking-indicator { width: 6px; height: 6px; border-radius: 50%; background: #558c68; }
-.thinking-body {
+.turn-detail-body {
   max-height: min(240px, 36dvh);
   margin: 3px 0 0 7px;
   padding: 4px 12px;
@@ -163,8 +166,11 @@ input[type="file"]:disabled::file-selector-button { opacity: .65; cursor: defaul
   border-inline-start: 2px solid #dbe3d9;
   color: #59655e;
   font-size: 13px;
-  white-space: pre-wrap;
 }
+.thinking-body { white-space: pre-wrap; }
+.tool-approval-history ol { list-style-position: inside; }
+.tool-approval-history li + li { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+.tool-approval-history code { display: block; color: var(--ink); white-space: pre-wrap; }
 .turn-usage {
   display: flex;
   flex-wrap: wrap;
@@ -317,8 +323,6 @@ input[type="file"]:disabled::file-selector-button { opacity: .65; cursor: defaul
 .tool-approval { margin: 1rem 0; padding: 1rem; border: 1px solid currentColor; border-radius: .75rem; overflow-wrap: anywhere; }
 .tool-approval pre { white-space: pre-wrap; max-height: 16rem; overflow: auto; }
 .tool-approval button { margin: .35rem .5rem .2rem 0; padding: .4rem .7rem; }
-.tool-approval-history { margin: .5rem 0; padding: .45rem .7rem; border-color: var(--line); }
-.tool-approval-history summary { cursor: pointer; }
 
 .workbench.with-files-drawer { grid-template-columns: 264px minmax(0, 1fr) minmax(0, max-content); }
 .files-drawer { position: relative; width: min(var(--drawer-width), 47vw); display: flex; flex-direction: column; min-height: 0;
