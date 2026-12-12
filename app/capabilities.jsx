@@ -1,5 +1,6 @@
 "use client";
 
+import ReactMarkdown from "react-markdown";
 import { useEffect, useState } from "react";
 import { capabilityCopy } from "./capability-copy.js";
 import { WorkbenchPickerField } from "./workbench-picker.jsx";
@@ -94,56 +95,86 @@ function Connection({ connection, copy, busy, mutate, api }) {
   </div>;
 }
 
-function Memory({ memories, copy, busy, mutate, refresh }) {
+function Memory({ memories, copy, busy, mutate, refresh, projects, project, selectProject }) {
   const [draft, setDraft] = useState(null);
+  const [query, setQuery] = useState("");
+  const [preview, setPreview] = useState(false);
+  const choose = (item) => { setDraft(item); setPreview(false); };
+  const filtered = memories.filter((m) => [m.title, m.content, m.summary, copy.kinds[m.kind]].join(" ")
+    .toLowerCase().includes(query.trim().toLowerCase()));
+
   function submit(event) {
     event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.currentTarget));
+    const data = { ...Object.fromEntries(new FormData(event.currentTarget)),
+      projectId: project || null, revision: draft.revision, locked: draft.locked, content: draft.content };
     const id = draft.id;
     void mutate(async () => {
-      const options = id ? { method: "PATCH", data } : { data };
-      await refresh(id ? `${endpoint}/memory/${id}` : endpoint + "/memory", options);
+      await refresh(id ? `${endpoint}/memory/${id}` : endpoint + "/memory", { method: id ? "PATCH" : "POST", data });
       setDraft(null);
     });
   }
-
   return <>
     <div className="automation-heading capability-subheading">
       <p>{copy.memoryHelp}</p>
-      <button type="button" className="automation-primary" onClick={() => setDraft({})}>{copy.addMemory}</button>
+      <button type="button" disabled={busy || !!draft} className="automation-primary"
+        onClick={() => choose({ locked: true, content: "" })}>{copy.addMemory}</button>
+    </div>
+    <div className="automation-form">
+      <WorkbenchPickerField label={copy.scope} value={project} disabled={busy || !!draft} onChange={selectProject}
+        options={[{ value: "", label: copy.personal }, ...projects.map(({ id, name }) => ({ value: id, label: name }))]} />
+      <label>{copy.search}<input type="search" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
     </div>
     {draft && <form key={draft.id || "new"} className="automation-form" onSubmit={submit}>
       <WorkbenchPickerField label={copy.memoryKind} name="kind" defaultValue={draft.kind || "preference"}
         options={Object.entries(copy.kinds).map(([value, label]) => ({ value, label }))} />
       <label>{copy.memoryTitle}<input name="title" required maxLength={100} defaultValue={draft.title} /></label>
-      <label className="automation-wide">{copy.memoryContent}<textarea name="content" required maxLength={1200} rows={3} defaultValue={draft.content} /></label>
+      <label className="automation-wide">{copy.summary}<input name="summary" maxLength={160} defaultValue={draft.summary} /></label>
+      <label className="automation-wide">{copy.memoryContent} · Markdown
+        <textarea rows={7} hidden={preview} value={draft.content}
+          onChange={(event) => setDraft({ ...draft, content: event.target.value })} /></label>
+      {preview && <div className="automation-wide"><Markdown text={draft.content} /></div>}
       <div className="capability-attachments automation-wide">
-        <button type="submit" className="automation-primary" disabled={busy}>{copy.save}</button>
-        <button type="button" className="automation-button" disabled={busy} onClick={() => setDraft(null)}>{copy.cancel}</button>
+        <button type="submit" className="automation-primary" disabled={busy || !draft.content.trim()}>{copy.save}</button>
+        <button type="button" className="automation-button" onClick={() => setPreview(!preview)}>{preview ? copy.edit : copy.preview}</button>
+        <button type="button" className="automation-button" aria-pressed={draft.locked}
+          onClick={() => setDraft({ ...draft, locked: !draft.locked })}>{draft.locked ? copy.locked : copy.unlocked}</button>
+        <button type="button" disabled={busy} className="automation-button" onClick={() => setDraft(null)}>{copy.cancel}</button>
       </div>
     </form>}
-    {memories.length ? <ul className="automation-list">{memories.map((memory) => (
+    {filtered.length ? <ul className="automation-list">{filtered.map((memory) => (
       <li className="automation-card" key={memory.id}>
         <div className="automation-row">
-          <div><h2>{memory.title}</h2><p>{copy.kinds[memory.kind]}</p></div>
+          <div><h2>{memory.title}</h2><p>{copy.kinds[memory.kind]} · v{memory.revision} · {memory.locked ? copy.locked : copy.unlocked}</p></div>
           <div className="automation-controls">
-            <button type="button" disabled={busy} className="automation-button" onClick={() => setDraft(memory)}>{copy.edit}</button>
-            <button type="button" disabled={busy} className="automation-button" onClick={() => mutate(async () => {
-              await refresh(`${endpoint}/memory/${memory.id}`, { method: "DELETE" });
-              if (draft?.id === memory.id) setDraft(null);
-            })}>{copy.remove}</button>
+            <button type="button" disabled={busy || !!draft} className="automation-button" onClick={() => choose(memory)}>{copy.edit}</button>
+            <button type="button" disabled={busy || !!draft} className="automation-button" onClick={() => {
+              if (window.confirm(copy.confirmDelete)) void mutate(() => refresh(`${endpoint}/memory/${memory.id}`, {
+                method: "DELETE", data: { revision: memory.revision, projectId: project || null },
+              }));
+            }}>{copy.remove}</button>
           </div>
         </div>
-        <p className="capability-memory">{memory.content}</p>
+        {memory.summary && <p>{memory.summary}</p>}
+        <Markdown text={memory.content} />
       </li>
-    ))}</ul> : <p className="automation-empty">{copy.noMemory}</p>}
+    ))}</ul> : <p className="automation-empty">{query ? copy.noMatches : copy.noMemory}</p>}
   </>;
 }
 
-export default function Capabilities({ api, locale, capabilities, reload }) {
+function Markdown({ text }) {
+  return <div className="assistant-content capability-memory">
+    <ReactMarkdown skipHtml components={{ img: ({ alt }) => <span>{alt}</span>, a: ({ children }) => <span>{children}</span> }}>
+      {text}
+    </ReactMarkdown>
+  </div>;
+}
+
+export default function Capabilities({ api, locale, capabilities, reload, projects = [] }) {
   const copy = capabilityCopy[locale];
   const [tab, setTab] = useState("skills");
   const [connection, setConnection] = useState(null);
+  const [project, setProject] = useState("");
+  const memoryPath = project ? `memory?projectId=${project}` : "memory";
   const [memories, setMemories] = useState(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
@@ -152,13 +183,14 @@ export default function Capabilities({ api, locale, capabilities, reload }) {
   useEffect(() => {
     if (tab === "skills") return;
     const controller = new AbortController();
-    const resource = tab === "memory" ? "memory" : "context7";
+    const resource = tab === "memory" ? memoryPath : "context7";
     api(`${endpoint}/${resource}`, { signal: controller.signal }).then((data) => {
-      if (resource === "memory") setMemories(data);
+      if (controller.signal.aborted) return;
+      if (tab === "memory") setMemories(data);
       else setConnection(data);
     }, (failure) => { if (!controller.signal.aborted) setError(failure.message); });
     return () => controller.abort();
-  }, [api, tab]);
+  }, [api, tab, memoryPath]);
 
   async function mutate(operation, success = "saved") {
     if (busy) return;
@@ -178,7 +210,7 @@ export default function Capabilities({ api, locale, capabilities, reload }) {
   async function refresh(url, options) {
     const result = await api(url, options);
     if (tab === "skills") await reload();
-    else if (tab === "memory") setMemories(await api(endpoint + "/memory"));
+    else if (tab === "memory") setMemories(await api(endpoint + "/" + memoryPath));
     else setConnection(result);
   }
 
@@ -195,7 +227,7 @@ export default function Capabilities({ api, locale, capabilities, reload }) {
         ? <Skills skills={capabilities.skills} copy={copy} busy={busy} mutate={mutate} refresh={refresh} />
         : <p className="automation-empty">{copy.loading}</p>)
         : tab === "connectors" ? (connection && <Connection connection={connection} copy={copy} busy={busy} mutate={mutate} api={api} />)
-        : memories && <Memory memories={memories} copy={copy} busy={busy} mutate={mutate} refresh={refresh} />}
+        : memories && <Memory projects={projects} project={project} selectProject={(id) => { setMemories(null); setProject(id); }} memories={memories} copy={copy} busy={busy} mutate={mutate} refresh={refresh} />}
     </section>
   </div>;
 }

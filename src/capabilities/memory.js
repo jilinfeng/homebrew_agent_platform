@@ -1,51 +1,106 @@
-import { database } from "../database/client.js";
-import { RequestError } from "../workbench/request.js";
-import { matchesPhrase } from "./skills.js";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { database, databaseScope, transaction } from "../database/client.js";
+import { allowGrowth, fileSize, lockStorage } from "../resources/storage.js";
+import { RequestError, uuid } from "../workbench/request.js";
+import { digest, entryName, memoryDirectory, memoryDocument, memoryIndex, publishFile, readMemoryFile, reconcileFiles } from "./memory-files.js";
 
-const columns = 'id, kind, title, content, updated_at AS "updatedAt"';
-
-export async function listMemories(workspaceId) {
-  const { rows } = await database().query(`
-    SELECT ${columns} FROM p3_memories WHERE workspace_id = $1 ORDER BY updated_at DESC, id
-  `, [workspaceId]);
-  return rows;
-}
-
-export async function saveMemory(workspaceId, id, input) {
-  const title = typeof input?.title === "string" ? input.title.trim() : "";
-  const content = typeof input?.content === "string" ? input.content.trim() : "";
+export function validateMemory(input) {
+  const text = (value) => typeof value === "string" ? value.trim() : "";
+  const title = text(input?.title);
+  const content = text(input?.content);
+  const summary = text(input?.summary);
   if (!["preference", "fact", "decision"].includes(input?.kind) || !title || title.length > 100 ||
-      !content || content.length > 1200 || title.includes("\0") || content.includes("\0")) {
+      !content || Buffer.byteLength(content) > 16384 || summary.length > 160 ||
+      [title, content, summary].some((s) => s.includes("\0") || !s.isWellFormed())) {
     throw new RequestError("invalidMemory", 400);
   }
-  const query = id ? `
-    UPDATE p3_memories SET kind = $2, title = $3, content = $4, updated_at = clock_timestamp()
-    WHERE workspace_id = $1 AND id = $5 RETURNING ${columns}
-  ` : `
-    INSERT INTO p3_memories(workspace_id, kind, title, content) VALUES ($1, $2, $3, $4)
-    RETURNING ${columns}
-  `;
-  const values = [workspaceId, input.kind, title, content];
-  if (id) values.push(id);
-  const { rows: [saved] } = await database().query(query, values);
-  if (!saved) throw new RequestError("notFound", 404);
-  return saved;
+  return { kind: input.kind, title, content, summary, locked: input.locked !== false };
 }
 
-export async function deleteMemory(workspaceId, id) {
-  const { rowCount } = await database().query("DELETE FROM p3_memories WHERE workspace_id = $1 AND id = $2", [workspaceId, id]);
-  if (!rowCount) throw new RequestError("notFound", 404);
+async function scopeFiles(client, workspace, projectId) {
+  if (projectId !== null && (!uuid.test(projectId) || !(await client.query(
+    "SELECT FROM p5_projects WHERE workspace_id=$1 AND id=$2", [workspace, projectId])).rowCount)) {
+    throw new RequestError("notFound", 404);
+  }
+  const { rows } = await client.query(`
+    SELECT id, kind, revision, locked, hash, project_id AS "projectId", updated_at AS "updatedAt"
+    FROM p3_memories WHERE workspace_id=$1 AND project_id IS NOT DISTINCT FROM $2
+    ORDER BY updated_at DESC, id`, [workspace, projectId]);
+  const dir = await memoryDirectory(workspace, projectId);
+  const items = [];
+  for (const row of rows) items.push(await readMemoryFile(dir, row));
+  return { dir, items };
 }
 
-export async function recallMemories(workspaceId, topic) {
-  const { rows } = await database().query(`
-    SELECT kind, title, content FROM p3_memories WHERE workspace_id = $1
-    ORDER BY (kind = 'preference') DESC, updated_at DESC, id LIMIT 200
-  `, [workspaceId]);
-  return rows.filter(({ kind, title }) => {
-    if (kind === "preference") return true;
-    const normalized = title.normalize("NFKC").toLowerCase();
-    const words = normalized.match(/[\p{Script=Han}]{2,}|[a-z0-9]{4,}/gu) ?? [];
-    return [normalized, ...words].some((phrase) => matchesPhrase(topic, phrase));
-  }).slice(0, 6);
+export async function listMemories(workspace, projectId = null) {
+  if (databaseScope()?.workspaceId !== workspace) throw new RequestError("notFound", 404);
+  return transaction(database(), async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,421809))", [workspace]);
+    return (await scopeFiles(client, workspace, projectId)).items;
+  });
+}
+
+async function changeMemory(workspace, id, input, remove) {
+  const projectId = input?.projectId ?? null;
+  if (databaseScope()?.workspaceId !== workspace) throw new RequestError("notFound", 404);
+  const result = await transaction(database(), async (client) => {
+    const limit = await lockStorage(client, workspace);
+    const { dir, items } = await scopeFiles(client, workspace, projectId);
+    const old = items.find((item) => item.id === id);
+    if (id && !old) throw new RequestError("notFound", 404);
+    if (old && old.revision !== input?.revision) throw new RequestError("memoryConflict", 409);
+    if (remove) {
+      await client.query("DELETE FROM p3_memories WHERE id=$1 AND workspace_id=$2", [id, workspace]);
+      return { ok: true };
+    }
+    const item = { ...validateMemory(input), projectId, id: id || randomUUID(), revision: (old?.revision ?? 0) + 1 };
+    const raw = memoryDocument(item);
+    const entries = join(dir, "entries");
+    const next = [item, ...items.filter((m) => m.id !== id)];
+    const growth = Buffer.byteLength(raw) + Buffer.byteLength(memoryIndex(next)) -
+      await fileSize(join(dir, "MEMORY.md")) - (old ? await fileSize(join(entries, entryName(old))) : 0);
+    await allowGrowth(workspace, limit, growth);
+    await publishFile(entries, entryName(item), raw);
+    const params = [workspace, item.id, item.kind, item.locked, digest(raw), item.revision];
+    const { rows: [saved] } = await client.query(id ? `
+      UPDATE p3_memories SET kind=$3, locked=$4, hash=$5, revision=$6, updated_at=clock_timestamp()
+      WHERE workspace_id=$1 AND id=$2 RETURNING updated_at AS "updatedAt"` : `
+      INSERT INTO p3_memories(workspace_id,id,kind,locked,hash,revision,project_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING updated_at AS "updatedAt"`,
+    id ? params : [...params, projectId]);
+    if (!saved) throw new RequestError("memoryConflict", 409);
+    return { ...item, ...saved };
+  });
+  await transaction(database(), async (client) => {
+    await lockStorage(client, workspace);
+    const { dir, items } = await scopeFiles(client, workspace, projectId);
+    await reconcileFiles(dir, items);
+  });
+  return result;
+}
+
+export const saveMemory = (workspace, id, input) => changeMemory(workspace, id, input, false);
+export const deleteMemory = (workspace, id, input) => changeMemory(workspace, id, input, true);
+
+export function searchMemories(items, topic, preferences = false) {
+  const normalize = (s) => s.normalize("NFKC").toLowerCase();
+  const query = normalize(topic.trim());
+  const words = new Set(query.match(/[a-z0-9_]+/g));
+  for (const match of query.matchAll(/(?=(\p{Script=Han}{2}))/gu)) words.add(match[1]);
+  return items.map((item) => {
+    const title = normalize(item.title);
+    const body = normalize(item.summary + " " + item.content);
+    let score = preferences && item.kind === "preference" ? 1 : 0;
+    if (query && (title.includes(query) || query.includes(title))) score += 16;
+    if (query && body.includes(query)) score += 8;
+    for (const word of words) score += title.includes(word) ? 4 : body.includes(word) ? 1 : 0;
+    return { item, score };
+  }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score).map(({ item }) => item);
+}
+
+export async function recallMemories(workspace, topic) {
+  if (databaseScope()?.workspaceId !== workspace) return [];
+  return searchMemories(await listMemories(workspace), topic, true).slice(0, 6)
+    .map(({ kind, title, content }) => ({ kind, title, content }));
 }
