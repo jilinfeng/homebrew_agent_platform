@@ -1,3 +1,4 @@
+import { saveMemory } from "../src/capabilities/memory.js";
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -5,7 +6,7 @@ import { createServer } from "node:http";
 import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { database, transaction } from "../src/database/client.js";
+import { database, transaction, withDatabaseScope } from "../src/database/client.js";
 import { commitArtifacts, stageArtifact } from "../src/workbench/artifacts/artifacts.js";
 import { appendRunEvent } from "../src/workbench/chat/chats.js";
 import { writeWorkspaceFile } from "../src/workbench/workspaces/files.js";
@@ -74,9 +75,10 @@ async function seed(target) {
         [ids.report, workspaceId, ids.task, ids.chat]);
         const reportRun = { id: ids.report, workspace_id: workspaceId };
         await commitArtifacts(client, reportRun, stageAutomationArtifacts(reportRun, [briefingArtifact(reportRun, legacy)]));
-        await client.query(`INSERT INTO p3_memories(id, workspace_id, kind, title, content)
-          VALUES ($1, $2, 'fact', $3, 'old memory')`, [ids.memory, workspaceId, `legacy memory ${label}`]);
       });
+      ids.memory = (await withDatabaseScope({ workspaceId }, () => saveMemory(workspaceId, null, {
+        kind: "fact", title: `legacy memory ${label}`, content: "old memory",
+      }))).id;
       fixture[label] = { ...ids, workspaceId, userId, sessionFile,
         sessionDigest: createHash("sha256").update(await readFile(join(process.env.P1_DATA_DIR, sessionFile))).digest("hex") };
     }

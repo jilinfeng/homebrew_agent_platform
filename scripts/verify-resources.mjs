@@ -127,7 +127,7 @@ export async function testResources({ http, json, chat, chatRun, eventually, a, 
     const storage = (await quota(a.workspaceId)).storage;
     assert.ok(storage.images > 0);
     const used = storage.bytes;
-    assert.equal(used, storage.files + storage.projects + storage.artifacts + storage.images);
+    assert.equal(used, storage.files + storage.projects + storage.artifacts + storage.images + storage.memories);
     await set(a.workspaceId, { storageBytes: used + 6 });
     assert.deepEqual(await json(files + "?name=quota.bin", { ...ownerA, expect: 429,
       headers: { "Content-Type": "application/octet-stream" }, body: Buffer.alloc(7),

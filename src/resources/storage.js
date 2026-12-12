@@ -25,11 +25,11 @@ export async function storedBytes(path) {
 export async function workspaceStorage(workspace) {
   const data = resolve(/* turbopackIgnore: true */ process.env.P1_DATA_DIR || ".p1-data");
   const artifacts = resolve(/* turbopackIgnore: true */ process.env.P1_ARTIFACT_DIR || join(data, "artifacts"));
-  const [files, projects, published, images] = await Promise.all([
+  const [files, projects, published, images, memories] = await Promise.all([
     storedBytes(join(data, "files", workspace)), storedBytes(join(data, "projects", workspace)),
-    storedBytes(join(artifacts, workspace)), storedBytes(join(data, "chat-images", workspace)),
+    storedBytes(join(artifacts, workspace)), storedBytes(join(data, "chat-images", workspace)), storedBytes(join(data, "memories", workspace)),
   ]);
-  return { files, projects, artifacts: published, images, bytes: files + projects + published + images };
+  return { files, projects, artifacts: published, images, memories, bytes: files + projects + published + images + memories };
 }
 
 // Keep the lock through promotion on the shared volumes. Stat the volumes for

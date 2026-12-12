@@ -1,3 +1,4 @@
+import { migrateMemories } from "../capabilities/memory-files.js";
 import { getMigrations } from "better-auth/db/migration";
 import { readFile } from "node:fs/promises";
 import { createAuth } from "../workbench/auth.js";
@@ -158,6 +159,9 @@ try {
           await client.query("VACUUM (FULL, ANALYZE) public.p1_chat_images");
           console.log(`Moved ${migrated} chat images to workspace storage`);
         }
+      }
+      if (!applied.has("memory-files.sql")) {
+        await applyMigration(client, "memory-files.sql", "./migrations/memory-files.sql", migrateMemories);
       }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`

@@ -941,7 +941,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
         {notificationsOpen ? <Notifications api={api} locale={locale} /> : projectsOpen ? <Projects key={workspaceId} api={api} locale={locale} directory={projectDirectory}
             currentChat={current} projectId={current?.projectId ?? newProject?.id}
             onChat={selectChat} onArtifact={showArtifact} onNew={startNew} reviewSession={reviewSession} />
-          : capabilitiesOpen ? <Capabilities api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
+          : capabilitiesOpen ? <Capabilities projects={projectDirectory.items} api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
           <AutomationPanel api={api} locale={locale} models={models}
             key={automationHighlight ?? "history"} highlight={automationHighlight} onShowAll={clearNotificationLink}
             onPreviewArtifact={showArtifact} onOpenRun={selectChat} capabilities={capabilities}

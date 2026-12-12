@@ -310,7 +310,9 @@ async function runJob(lock, run, releaseSession) {
     const config = await runtimeConfig(client);
     const model = await workspaceModel(run, run.thinking_level ?? undefined, config);
     const web = liveWebTools(model.searchKey, model.authorizeWeb);
-    const capabilities = await runCapabilities(run.workspace_id, run.prompt, run.skill_version_id, config, run.config_snapshot);
+    const capabilities = await runCapabilities(
+      run.workspace_id, run.prompt, run.skill_version_id, config, run.config_snapshot, run.project_id,
+    );
     await transaction(client, async (connection) => {
       run.config_snapshot = await recordRunConfig(connection, "p1_runs", run, config, {
         ...model, model: run.model, skillVersion: capabilities.skill?.id, context7Credential: capabilities.context7Credential,

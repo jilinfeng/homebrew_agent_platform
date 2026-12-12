@@ -1,3 +1,4 @@
+import { memoryDirectory } from "../../capabilities/memory-files.js";
 import { allowGrowth, fileSize, lockStorage, storedBytes } from "../../resources/storage.js";
 import { execFile } from "node:child_process";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
@@ -66,6 +67,7 @@ export async function createProject(workspaceId, { name, git: useGit = false, fi
       folder = projectRoot(project);
       const directory = join(folder, "files");
       await mkdir(directory, { recursive: true, mode: 0o700 });
+      await memoryDirectory(workspaceId, id);
       const limit = await lockStorage(client, workspaceId);
       for (const { path, content } of files) await storeProjectText(workspaceId, limit, directory, path, content);
       if (useGit) {
