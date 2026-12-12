@@ -111,6 +111,7 @@ function MemorySettings({ api, project, locale, busy, mutate }) {
   const update = (patch) => mutate(async () => {
     const data = { ...settings, ...patch };
     if (!data.enabled || !data.models.includes(data.organizer)) data.automatic = false;
+    if (!data.automatic) data.semantic = false;
     const result = await api(path, { method: "PATCH", data });
     setSettings(result);
   });
@@ -132,6 +133,13 @@ function MemorySettings({ api, project, locale, busy, mutate }) {
       ? `允许 ${settings.organizer}（${settings.destinations[settings.organizer].origin}）处理开启后的新对话片段，含其他模型的对话。关闭后清空待整理内容，保留已保存记忆。`
       : `Allow ${settings.organizer} at ${settings.destinations[settings.organizer].origin} to process new chat excerpts across models. Turning off clears pending work and keeps saved notes.`)
       : (zh ? "管理员尚未配置整理模型。" : "No organizer configured.")}</small>
+    {settings.semanticAvailable && <>
+      <label><input type="checkbox" checked={settings.semantic} disabled={busy || !settings.automatic}
+        onChange={() => update({ semantic: !settings.semantic })} />{zh ? "语义整理（试用）" : "Semantic organization (preview)"}</label>
+      <small>{zh
+        ? `允许 ${settings.destinations[settings.organizer].id}（${settings.destinations[settings.organizer].origin}）理解新的用户短句，并接收同一范围的记忆标题、摘要或无摘要的短正文，含手工和锁定条目。关闭后恢复基础整理。`
+        : `Allow ${settings.destinations[settings.organizer].id} at ${settings.destinations[settings.organizer].origin} to match new user statements against same-scope titles and summaries or short text, including manual and locked notes. Disable to return to basic filtering.`}</small>
+    </>}
     {!settings.models.length && <small>{zh ? "请勾选模型以启用会话和定时任务召回。" : "Select a model to enable recall for chats and scheduled tasks."}</small>}
   </div>;
 }

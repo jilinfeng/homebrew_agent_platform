@@ -1,3 +1,4 @@
+import pg from "pg";
 import assert from "node:assert/strict";
 import { withChrome } from "./chrome-session.mjs";
 
@@ -66,6 +67,16 @@ export async function testMemory({ http, json, chat, chatRun, eventually, ownerA
   await json("/api/workbench/runs/" + edit.runId + "/approval", { ...ownerA, data: { id: pending.approval.id, decision: "approve" } });
   const result = await finish(edit);
   assert.ok(result.memoryRefs.some((row) => row.id === created.id));
+  const metrics = new pg.Client();
+  await metrics.connect();
+  try {
+    const { rows } = await metrics.query("SELECT state,quality,memory_usage m FROM workbench_usage.ledger WHERE run_id=$1 AND metric='model'", [edit.runId]);
+    assert.ok(rows.some(({m}) => m?.injectedBytes > 0 && m.toolBytes > 0 && m.guidanceBytes > 0), JSON.stringify(rows));
+    assert.ok(rows.some(({m}) => m?.followup && m.resultBytes > 0 && m.estimatedTokens > 0));
+    assert.ok(!JSON.stringify(rows).includes(note.content));
+  } finally {
+    await metrics.end();
+  }
   const saved = (await json(path, ownerA)).find((row) => row.id === created.id);
   assert.equal(saved.content, "w6-approved");
   await http(entry, { ...ownerA, method: "PATCH", data: created, expect: 409 });
@@ -106,7 +117,15 @@ export async function testMemory({ http, json, chat, chatRun, eventually, ownerA
     const on = await json(settings, { ...ownerA, method: "PATCH", data: { ...off, models: ["qwen"], automatic: true } });
     assert.equal(on.automatic, true);
     assert.equal((await json(settings, ownerB)).automatic, false);
-    await json(settings, { ...ownerA, method: "PATCH", data: { ...off, version: on.version } });
+    assert.equal(on.semantic, false);
+    const data = { ...on, semantic: true };
+    let version = on.version;
+    if (on.semanticAvailable) {
+      const opted = await json(settings, { ...ownerA, method: "PATCH", data });
+      assert.equal(opted.semantic, true);
+      version = opted.version;
+    } else await http(settings, { ...ownerA, method: "PATCH", data, expect: 400 });
+    await json(settings, { ...ownerA, method: "PATCH", data: { ...off, version } });
   }
   console.log("W6 memory isolation, model consent, temporary sessions, recall, approved edit and revocation passed");
 }
