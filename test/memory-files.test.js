@@ -46,8 +46,8 @@ test("chat prompt recalls personal and current project memories only", async (t)
       return {};
     },
   }));
-  const load = (project_id, writable, topic = "周报") => withDatabaseScope({ workspaceId: workspace }, () =>
-    prepareMemory({ workspace_id: workspace, project_id, model: "qwen" }, topic, writable));
+  const load = (project_id, writable, topic = "周报", checkpoint) => withDatabaseScope({ workspaceId: workspace }, () =>
+    prepareMemory({ workspace_id: workspace, project_id, model: "qwen" }, topic, writable, checkpoint));
   const prompt = async (projectId = null) => {
     const memory = await load(projectId, true);
     const profile = {};
@@ -88,6 +88,10 @@ test("chat prompt recalls personal and current project memories only", async (t)
     assert.deepEqual(activeTools(prepared).map((t) => t.name), managing
       ? ["memory_search", "memory_read", "memory_edit"] : ["memory_edit"]);
     assert.equal(activeTools(request).length, 3);
+    const resumed = await load(project, true, topic, memory.checkpoint());
+    assert.equal(Array.isArray(await invoke(resumed, "memory_search", { query: "周报" })), managing);
+    const resumedRead = await invoke(resumed, "memory_read", { scope: "project", id: rows.get(project).id });
+    assert.equal(resumedRead.content, managing ? "甲项目" : undefined);
   }
   settings.excluded = [project];
   assert.deepEqual((await load(project, true)).tools, []);

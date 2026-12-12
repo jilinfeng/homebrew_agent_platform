@@ -83,12 +83,12 @@ function tool(name, description, properties, handler) {
 
 const disabled = { tools: [], context: { refs: [], stamp: null } };
 
-export async function prepareMemory(run, topic, writable) {
+export async function prepareMemory(run, topic, writable, checkpoint) {
   if (run.temporary || run.project_id === undefined) return disabled;
   let timer;
   try {
     return await Promise.race([
-      loadMemory(run, topic, writable),
+      loadMemory(run, topic, writable, checkpoint),
       new Promise((resolve) => { timer = setTimeout(() => resolve(disabled), 80); }),
     ]);
   } catch {
@@ -100,7 +100,7 @@ export async function prepareMemory(run, topic, writable) {
   }
 }
 
-async function loadMemory(run, topic, writable) {
+async function loadMemory(run, topic, writable, checkpoint) {
   const workspace = run.workspace_id;
   const settings = await memorySettings(workspace);
   if (!settings.enabled || settings.excluded.includes(run.project_id) || !settings.models.includes(run.model)) return disabled;
@@ -140,8 +140,8 @@ async function loadMemory(run, topic, writable) {
 
   // Keep the limits local to this run. Explicit management tasks may page
   // through multiple notes. The guard still checks each access.
-  let searches = 0;
-  let reads = 0;
+  let searches = checkpoint?.searches ?? 0;
+  let reads = checkpoint?.reads ?? 0;
   // Pi may supply tools directly or as system-message deltas. Hide exhausted
   // tools on follow-ups without mutating the transcript or other capabilities.
   function remainingTools(request) {
@@ -221,7 +221,8 @@ async function loadMemory(run, topic, writable) {
       return prompt ? { ...base, systemPrompt: (base.systemPrompt ?? "") + prompt } : base;
     };
   }
-  return { tools, context, files: selection.files, guard, review, bind };
+  return { tools, context, files: selection.files, guard, review, bind,
+    checkpoint: () => ({ searches, reads }) };
 }
 
 export function canReplayMemory(previous, current) {
