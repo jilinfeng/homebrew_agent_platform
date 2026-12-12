@@ -5,7 +5,7 @@ import { RequestError } from "../workbench/request.js";
 import { checkedReason, optionalVersion } from "./configuration.js";
 import { adminFilters, pageSize } from "./operations.js";
 
-export const usageKinds = { chat: "聊天", automation: "定时任务", evaluation: "评测" };
+export const usageKinds = { chat: "聊天", automation: "定时任务", evaluation: "评测", memory: "记忆整理" };
 
 export function usageFilters(params) {
   const { workspace, run, page } = adminFilters(params);

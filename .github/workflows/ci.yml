@@ -47,6 +47,8 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: NEXT_TELEMETRY_DISABLED=1 npm run build:web
       - name: Verify private workspace boundaries with a fresh database
-        run: bash scripts/verify-workbench.sh
+        run: MEMORY_ORGANIZER_MODEL=qwen bash scripts/verify-workbench.sh
+      - name: Verify automatic memory collection with the restricted Worker role
+        run: W6_TEST_ORGANIZER=1 bash scripts/verify-workbench.sh
       - name: Build P5 Web and Worker images
         run: docker compose --profile web build web migrate

@@ -109,7 +109,9 @@ function MemorySettings({ api, project, locale, busy, mutate }) {
   if (settings === false) return <p role="alert">{zh ? "记忆设置加载失败，请重新打开此页。" : "Reopen this page to retry loading memory settings."}</p>;
   if (!settings) return null;
   const update = (patch) => mutate(async () => {
-    const result = await api(path, { method: "PATCH", data: { ...settings, ...patch } });
+    const data = { ...settings, ...patch };
+    if (!data.enabled || !data.models.includes(data.organizer)) data.automatic = false;
+    const result = await api(path, { method: "PATCH", data });
     setSettings(result);
   });
   const toggle = (values, key) => values.includes(key) ? values.filter((i) => i !== key) : [...values, key];
@@ -123,6 +125,13 @@ function MemorySettings({ api, project, locale, busy, mutate }) {
     {Object.entries(settings.destinations).map(([model, { origin, id }]) => <label key={model} title={id}>
       <input type="checkbox" disabled={busy || !settings.enabled} checked={settings.models.includes(model)}
         onChange={() => update({ models: toggle(settings.models, model) })} />{model} · {origin}</label>)}
+    <label><input type="checkbox" checked={settings.automatic}
+      disabled={busy || !settings.enabled || !settings.models.includes(settings.organizer)}
+      onChange={() => update({ automatic: !settings.automatic })} />{zh ? "后台自动整理" : "Organize automatically"}</label>
+    <small>{settings.organizer ? (zh
+      ? `允许 ${settings.organizer}（${settings.destinations[settings.organizer].origin}）处理开启后的新对话片段，含其他模型的对话。关闭后清空待整理内容，保留已保存记忆。`
+      : `Allow ${settings.organizer} at ${settings.destinations[settings.organizer].origin} to process new chat excerpts across models. Turning off clears pending work and keeps saved notes.`)
+      : (zh ? "管理员尚未配置整理模型。" : "No organizer configured.")}</small>
     {!settings.models.length && <small>{zh ? "请勾选模型以启用会话和定时任务召回。" : "Select a model to enable recall for chats and scheduled tasks."}</small>}
   </div>;
 }
@@ -187,6 +196,7 @@ function Memory({ api, locale, memories, copy, busy, mutate, refresh, projects, 
             }}>{copy.remove}</button>
           </div>
         </div>
+        {memory.sourceRun && <small>{locale === "zh-CN" ? "自动整理 · 来源轮次 " : "Automatically saved · Source turn "}{memory.sourceRun}</small>}
         {memory.summary && <p>{memory.summary}</p>}
         {!memory.summary && new TextEncoder().encode(memory.content).length > 550 && <small>{locale === "zh-CN"
           ? "正文较长，建议添加短摘要，方便自动召回。仍可按关键词检索全文。"

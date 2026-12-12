@@ -79,6 +79,11 @@ for account in a b; do
   printf 'synthetic-model-%s\n' "$account" | node src/database/setup.js import-model-credential "$workspace_id" qwen
 done
 
+if [[ "${W6_TEST_ORGANIZER:-0}" = 1 ]]; then
+  node scripts/verify-organizer.mjs
+  exit 0
+fi
+
 # The image submission fixture cancels its run before the Worker starts.
 image_workspace="$(node -e 'console.log(require(process.env.P5_TEST_FIXTURE).a.workspaceId)')"
 printf '%s\n' synthetic-image-credential | node src/database/setup.js import-model-credential "$image_workspace" deepseek

@@ -80,5 +80,14 @@ export async function testMemory({ http, json, chat, chatRun, eventually, ownerA
   assert.equal((await json(path, ownerA)).find((row) => row.id === created.id).content, "w6-approved");
   await finish(await run(off, edit.id));
   await json(entry, { ...ownerA, method: "DELETE", data: { revision: saved.revision } });
+  if (initial.organizer === "qwen") {
+    const off = await json(settings, ownerA);
+    assert.equal(off.automatic, false);
+    await http(settings, { ...ownerA, method: "PATCH", data: { ...off, automatic: true }, expect: 400 });
+    const on = await json(settings, { ...ownerA, method: "PATCH", data: { ...off, models: ["qwen"], automatic: true } });
+    assert.equal(on.automatic, true);
+    assert.equal((await json(settings, ownerB)).automatic, false);
+    await json(settings, { ...ownerA, method: "PATCH", data: { ...off, version: on.version } });
+  }
   console.log("W6 memory isolation, model consent, temporary sessions, recall, approved edit and revocation passed");
 }
