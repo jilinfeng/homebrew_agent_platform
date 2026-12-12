@@ -43,7 +43,7 @@ function recentTime(value, locale, copy) {
   return new Intl.DateTimeFormat(locale, { month: "numeric", day: "numeric" }).format(date);
 }
 
-function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, onAutomation, automation, onCapabilities,
+function Sidebar({ onSignOut, chats, activeId, open, onClose, onNew, onSearch, onSelect, onAutomation, automation, onCapabilities,
   capabilities, locale, copy, onProjects, projects, notifications, onNotifications }) {
   return (
     <>
@@ -80,18 +80,21 @@ function Sidebar({ chats, activeId, open, onClose, onNew, onSearch, onSelect, on
 
         <section className="recents" aria-label={copy.recent}>
           <div className="section-label recents-label"><span>{copy.recent}</span><button type="button" className="icon-button" onClick={onSearch} aria-label={copy.findRecent} title={copy.findRecent}><Search size={15} /></button></div>
-          {chats.length ? chats.map((chat) => (
-            <button type="button" key={chat.id} className={"recent-item" + (chat.id === activeId ? " is-selected" : "")} aria-current={chat.id === activeId ? "page" : undefined} onClick={() => onSelect(chat.id)}>
-              <MessageCircle size={15} strokeWidth={1.7} />
-              <span title={chat.title}>{chat.title}</span>
-              <time dateTime={chat.updatedAt}>{recentTime(chat.updatedAt, locale, copy)}</time>
-            </button>
-          )) : <p className="empty-recents">{copy.recentEmpty}</p>}
+          <div className="recents-list">
+            {chats.length ? chats.map((chat) => (
+              <button type="button" key={chat.id} className={"recent-item" + (chat.id === activeId ? " is-selected" : "")} aria-current={chat.id === activeId ? "page" : undefined} onClick={() => onSelect(chat.id)}>
+                <MessageCircle size={15} strokeWidth={1.7} />
+                <span title={chat.title}>{chat.title}</span>
+                <time dateTime={chat.updatedAt}>{recentTime(chat.updatedAt, locale, copy)}</time>
+              </button>
+            )) : <p className="empty-recents">{copy.recentEmpty}</p>}
+          </div>
         </section>
 
-        <div className="workspace-label">
-          <span className="workspace-icon"><House size={16} strokeWidth={1.75} /></span>
-          <span><strong>{copy.localWorkspace}</strong><small>{copy.savedLocally}</small></span>
+        <div className="sidebar-footer">
+          <button type="button" className="sidebar-sign-out" onClick={onSignOut}>
+            <LogOut size={17} strokeWidth={1.7} />{copy.signOut}
+          </button>
         </div>
       </aside>
     </>
@@ -896,6 +899,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
   }
 
   async function signOut() {
+    setNavOpen(false);
     try {
       await requestApi("/api/auth/sign-out", { data: {} });
       storeSelectedChat(null);
@@ -949,7 +953,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
 
   return (
     <div className={`workbench${drawer.open ? " with-files-drawer" : ""}`}>
-      <Sidebar chats={chats} activeId={chatScreen ? activeId : null} automation={automationOpen} capabilities={capabilitiesOpen} open={navOpen} onClose={() => setNavOpen(false)}
+      <Sidebar onSignOut={signOut} chats={chats} activeId={chatScreen ? activeId : null} automation={automationOpen} capabilities={capabilitiesOpen} open={navOpen} onClose={() => setNavOpen(false)}
         onNew={() => startNew()} onSearch={() => setSearchOpen(true)} onSelect={selectChat} onAutomation={() => showAutomation()} onCapabilities={showCapabilities} locale={locale} copy={copy}
         projects={projectsOpen} onProjects={chatSandbox ? showProjects : null} notifications={notificationsOpen} onNotifications={showNotifications} />
       <main className="main-panel"
@@ -980,7 +984,6 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
             <PanelRightOpen size={18} /></button>}
           <button type="button" className="icon-button" aria-label={copy.files} title={copy.files} onClick={() => setFilesOpen(true)}><FolderOpen size={18} /></button>
           <LanguageToggle copy={copy} onToggle={toggleLanguage} />
-          <button type="button" className="icon-button" aria-label={copy.signOut} title={copy.signOut} onClick={signOut}><LogOut size={18} /></button>
         </header>
         {notice && <p role="status" className="storage-notice">{notice === "invalidLink" ? alertsCopy.invalidLink : notice === "capabilityError" ? skillCopy.capabilityError : runCopy[notice] || skillCopy.errors[notice] || statusLabel(copy, notice)}</p>}
         {notificationsOpen ? <Notifications api={api} locale={locale} /> : projectsOpen ? <Projects key={workspaceId} api={api} locale={locale} directory={projectDirectory}
