@@ -33,7 +33,7 @@ test("full scope uses short directory and relevant complete notes, never sends p
     assert.ok(p.catalog.find((m) => m.note.id === sample.id).full);
     assert.ok(p.catalog.some((m) => !m.full));
     const one = plan(["以后我喜欢棉质外套"],notes);
-    assert.equal(select(one,{op:"ADD",refs:[1],title:"外套"})[0].content, "以后我喜欢棉质外套");
+    assert.equal(select(one,{op:"ADD",refs:["S1"]})[0].content, "以后我喜欢棉质外套");
   }
   const expanded = plan(inputs,[],true);
   assert.equal(expanded.batch.length,30);
@@ -41,13 +41,13 @@ test("full scope uses short directory and relevant complete notes, never sends p
   assert.equal(plan(inputs,Array(600).fill(sample)),null);
 });
 
-test("only grounded actions pass, and any invalid operation rejects the plan before writing", () => {
+test("untrusted fields, unknown IDs and truncated responses cannot authorize a write", () => {
   const p = plan(["以后周报统一按月统计"],[sample]);
-  const update = { op:"UPDATE",refs:[1],target:1 };
+  const update = { op:"UPDATE",refs:["S1"],target:"M1" };
   assert.equal(select(p,update)[0].revision,2);
-  assert.equal(select(p,{op:"IGNORE",refs:[1]}).length,0);
-  for (const cmd of [[],[update,update],[{...update,refs:[0]}],[{...update,target:2}],
-    [{...update,content:"伪造"}],[{op:"ADD",refs:[1],title:"身份"}],[{...update,op:"DELETE"}]]) {
+  assert.equal(select(p,{op:"IGNORE",refs:["S1"]}).length,0);
+  for (const cmd of [[],[update,update],[{...update,refs:[0]}],[{...update,target:"M2"}],
+    [{...update,content:"伪造"}],[{op:"ADD",refs:["S1"],title:"身份"}],[{...update,op:"DELETE"}]]) {
     assert.throws(() => select(p,...cmd));
   }
   assert.throws(() => semanticActions({ finish_reason: "length",message:{content:'{"actions":[]}'} },p));
@@ -72,9 +72,41 @@ test("meter uses active Pi system tools, counts replayed results but flags only 
 });
 
 test("model cannot use a narrower project topic or contradictory language as a supporting vote", () => {
-  const vote = {op:"REINFORCE", refs:[1], target:1};
+  const vote = {op:"REINFORCE", refs:["S1"], target:"M1"};
   const temperature = { ...sample, title:"气温", content:"温度单位用摄氏" };
   assert.throws(() => select(plan(["以后天气预报采用公制的度数"],[temperature]),vote));
   const language = { ...sample, kind:"preference", title:"回复语言", content:"默认使用英文回复" };
   assert.throws(() => select(plan(["以后默认用中文回答"],[language]),vote));
+});
+
+test("source and target references cannot be exchanged, and titles come from local text", () => {
+  const p = plan(["以后配色方面界面选深色"],[sample]);
+  const input = JSON.parse(JSON.parse(p.body).messages[1].content);
+  assert.deepEqual(input.sources, {S1:"以后配色方面界面选深色"});
+  assert.match(input.notes,/^M1\|周报\|/);
+  assert.equal(select(p,{op:"ADD",refs:["S1"]})[0].title,"配色");
+  assert.throws(() => select(p,{op:"ADD",refs:["M1"]}));
+  assert.throws(() => select(p,{op:"REINFORCE",refs:["S1"],target:"S1"}));
+  assert.throws(() => select(p,{op:"ADD",refs:["S1"],title:"配色"}));
+});
+
+test("one bad, duplicated or omitted reference cannot discard an independent topic", () => {
+  const p = plan(["以后背景用白色","以后标题用蓝色","以后标题用红色","以后正文用灰色"]);
+  const a = (ref) => ({op:"ADD",refs:[ref]});
+  for (const rest of [
+    [a("S2"),a("S3"),{...a("S4"),content:"bad"}],
+    [{op:"ADD",refs:["S2","S3"]}, a("S4"),a("S4")],
+    [a("S2"),{op:"IGNORE",refs:["S3"]}],
+    [a("S3"),{op:"CONFLICT",refs:["S2"]}],
+  ]) {
+    assert.deepEqual(select(p,a("S1"),...rest).map((m) => m.title),["背景"]);
+  }
+});
+
+test("contradictory defaults are blocked even if a model selects only one statement", () => {
+  for (const prompts of [["以后默认用中文回答","以后默认用英文回答"],["以后周报用自然周","以后周报用工作周"],
+      ["以后提醒时间用15分钟","以后提醒时间用15小时"]]) {
+    const p = plan(prompts);
+    assert.deepEqual(select(p,{op:"ADD",refs:["S1"]},{op:"IGNORE",refs:["S2"]}),[]);
+  }
 });

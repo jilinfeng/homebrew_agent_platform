@@ -232,7 +232,7 @@ try {
   await turn("这次不要用表情");
   await turn("以后密码使用Secret");
   await expire();
-  reply = () => [{ op: "ADD", refs: [1], title: "表情" }];
+  reply = () => [{ op: "ADD", refs: ["S1"] }];
   const busy = await submit("其他任务", temp);
   await admin.query("UPDATE p1_runs SET model='deepseek' WHERE id=$1", [busy]);
   assert.equal(await check(), "busy");
@@ -243,7 +243,7 @@ try {
   await admin.query("UPDATE p1_runs SET model='deepseek' WHERE id=$1", [busy]);
   await age();
   assert.equal(await check(), "sent");
-  assert.deepEqual(calls.at(-1).sources, [add]);
+  assert.deepEqual(calls.at(-1).sources, {S1:add});
   assert.equal((await find("表情")).sourceRun, original);
   await finish(busy);
   const sent = calls.length;
@@ -251,35 +251,50 @@ try {
   await expire();
   await check();
   assert.equal(calls.length, sent);
-  const target = ({notes}) => notes.findIndex(([title]) => title === "表情") + 1;
+  const target = ({notes}) => notes.split("\n").find((row) => row.includes("|表情|")).split("|")[0];
   await turn("以后回复别加表情符号", weakChat);
   await expire();
-  reply = (p) => [{ op: "REINFORCE", refs: [1], target: target(p) }];
+  reply = (p) => [{ op: "REINFORCE", refs: ["S1"], target: target(p) }];
   assert.equal(await check(), "sent");
   assert.ok((await find("表情")).evidence.includes(original));
   assert.equal((await find("表情")).evidence.length, 3);
   const correctionRun = await turn("以后表情改为仅用笑脸");
   await expire();
-  reply = (p) => [{ op: "UPDATE", refs: [1], target: target(p) }];
+  reply = (p) => [{ op: "UPDATE", refs: ["S1"], target: target(p) }];
   assert.equal(await check(), "sent");
   assert.deepEqual((await find("表情")).evidence, [correctionRun]);
   assert.equal((await find("表情")).canUndo, true);
   process.env.MEMORY_EXPAND_BATCH = "1";
-  for (let i = 0; i < 24; i++) await turn("以后报告采用格式" + i);
+  for (let i = 0; i < 24; i++) await turn("以后报告" + i + "采用表格");
   await expire();
-  reply = ({sources}) => [{ op: "CONFLICT", refs: sources.map((_,i) => i + 1) }];
+  reply = ({sources}) => [{ op: "CONFLICT", refs: Object.keys(sources) }];
   const race = await Promise.all(Array.from({length: 10}, check));
   assert.equal(race.filter((r) => r === "sent").length, 1);
-  assert.equal(calls.at(-1).sources.length, 24);
+  assert.equal(Object.keys(calls.at(-1).sources).length, 24);
   const cost = await admin.query("SELECT reserved_tokens,charged_tokens FROM workbench_usage.ledger WHERE run_type='memory' ORDER BY created_at DESC LIMIT 1");
   assert.deepEqual(cost.rows[0], { reserved_tokens: "10000", charged_tokens: "701" });
   // A weak singleton survives a mixed batch but cannot repeatedly trigger
   // inference while it waits for a second, independent conversation.
+  const beforeConflict = calls.length;
+  await turn("以后图标用红色");
+  await turn("以后图标用蓝色");
+  await expire();
+  await check();
+  assert.equal(calls.length, beforeConflict);
+  assert.equal(await find("图标"), undefined);
+  await turn("以后背景用白色");
+  await turn("以后字体用黑色");
+  await expire();
+  reply = ({sources}) => Object.entries(sources).map(([id,s]) => s.includes("背景")
+    ? {op:"ADD",refs:[id]} : {op:"ADD",refs:[id],title:"模型伪造"});
+  assert.equal(await check(),"sent");
+  assert.equal((await find("背景")).content,"以后背景用白色");
+  assert.equal(await find("字体"),undefined);
   const weakFirst = await turn("我平时上衣选纯棉");
   await turn("以后默认用列表输出");
   await expire();
-  reply = ({sources}) => sources.map((s,i) => s.includes("上衣")
-    ? {op:"ADD",refs:[i+1],title:"上衣"} : {op:"IGNORE",refs:[i+1]});
+  reply = ({sources}) => Object.entries(sources).map(([id,s]) => s.includes("上衣")
+    ? {op:"ADD",refs:[id]} : {op:"IGNORE",refs:[id]});
   assert.equal(await check(), "sent");
   assert.equal(await find("上衣"), undefined);
   assert.equal(await pending(), 1);
@@ -290,7 +305,7 @@ try {
   const weakSecond = await turn("我通常买棉质上衣", weakChat);
   await admin.query("UPDATE memory_pending SET queued=now()-interval '25 hours'");
   await expire();
-  reply = () => [{op:"ADD",refs:[1,2],title:"上衣"}];
+  reply = () => [{op:"ADD",refs:["S1","S2"]}];
   assert.equal(await check(), "sent");
   const cotton = await find("上衣");
   assert.equal(cotton.stage, "active");
@@ -298,7 +313,7 @@ try {
   await turn("以后我喜欢蓝色帽子");
   await expire();
   beforeReply = () => admin.query("UPDATE memory_settings SET semantic=false,version=gen_random_uuid() WHERE workspace_id=$1", [w]);
-  reply = () => [{ op: "ADD", refs: [1], title: "帽子" }];
+  reply = () => [{ op: "ADD", refs: ["S1"] }];
   await check();
   assert.equal(await find("帽子"), undefined);
   beforeReply = null;

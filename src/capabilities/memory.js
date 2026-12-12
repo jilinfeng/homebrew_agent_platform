@@ -35,7 +35,10 @@ async function scopeFiles(client, workspace, projectId, visibleOnly = false) {
     ORDER BY updated_at DESC, id`, [workspace, projectId]);
   const dir = await memoryDirectory(workspace, projectId);
   const items = [];
-  for (const row of rows) items.push(await readMemoryFile(dir, row));
+  // Bound open files per scope while preserving the database ranking.
+  for (let i = 0; i < rows.length; i += 4) {
+    items.push(...await Promise.all(rows.slice(i, i + 4).map((row) => readMemoryFile(dir, row))));
+  }
   return { dir, items };
 }
 
@@ -220,15 +223,40 @@ export function manageMemory(workspace, id, input) {
   return changeMemory(workspace, id, input, input.action);
 }
 
+// Query expansion is local. These are retrieval hints, never evidence of
+// equivalent statements for merging or overwriting a note.
+const relatedTerms = [
+  ["值班", "轮班", "排班", "轮值", "on-call", "oncall"],
+  ["工单", "缺陷", "故障单", "问题登记", "问题跟踪", "bug", "issue", "ticket"],
+  ["发布流程", "出包", "发版", "分支管理", "gitflow", "release"],
+  ["截止日期", "到期日", "最后期限", "deadline"],
+  ["周报", "每周汇报", "周总结", "weekly report"],
+  ["时区", "北京时间", "东八区", "timezone"],
+  ["报销", "费用申报", "expense"],
+  ["备份", "灾备", "backup"],
+  ["回答风格", "回复风格", "行文风格", "答复风格"],
+  ["材料", "面料", "材质"],
+];
+const generalPreference = /回复语言|回答语言|语言偏好|输出格式|回答风格|回复风格|答复风格|称呼|语言习惯|^(?:language|response style|format|output format)$/iu;
+
 export function searchMemories(items, topic, preferences = false) {
   const normalize = (s) => s.normalize("NFKC").toLowerCase();
   const query = normalize(topic.trim());
   const words = new Set(query.match(/[a-z0-9_]+/g));
   for (const match of query.matchAll(/(?=(\p{Script=Han}{2}))/gu)) words.add(match[1]);
+  // A generic preference verb alone does not make an unrelated object relevant.
+  if (query.length > 2) {
+    for (const word of ["喜欢", "偏好", "一般", "通常", "默认", "什么", "之前", "以后", "我的", "约定"]) words.delete(word);
+  }
+  const aliases = relatedTerms.filter((group) => group.some((term) => query.includes(term)));
   return items.map((item) => {
     const title = normalize(item.title);
     const body = normalize(item.summary + " " + item.content);
-    let score = preferences && item.kind === "preference" ? 1 : 0;
+    let score = preferences && item.kind === "preference" && generalPreference.test(title) ? 1 : 0;
+    for (const group of aliases) {
+      if (group.some((term) => title.includes(term))) score += 8;
+      else if (group.some((term) => body.includes(term))) score += 3;
+    }
     if (query && (title.includes(query) || query.includes(title))) score += 16;
     if (query && body.includes(query)) score += 8;
     for (const word of words) score += title.includes(word) ? 4 : body.includes(word) ? 1 : 0;

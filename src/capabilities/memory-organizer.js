@@ -5,7 +5,7 @@ import { requireModel, runtimeConfig } from "../config/runtime.js";
 import { modelBinding } from "../agent-runtime/model-credentials.js";
 import { modelProfile } from "../agent-runtime/pi-session.js";
 import { decryptCredential } from "./credentials.js";
-import { semanticActions, semanticGroups, semanticRequest } from "./memory-semantic.js";
+import { conflictingTopics, semanticActions, semanticGroups, semanticRequest, topicTitle } from "./memory-semantic.js";
 import { candidate, extractionBody, selectedEvidence } from "./memory-extraction.js";
 import { maintainScope, listMemories, memoryTopic, saveLearnedMemory } from "./memory.js";
 import { memorySettings, organizerModel } from "./memory-settings.js";
@@ -42,7 +42,7 @@ async function barriers(client) {
 
 function forbidden(blocks, project, item, created) {
   const scope = blocks.get(memoryTopic(project, ""));
-  const topic = item.title && blocks.get(memoryTopic(project, item.title));
+  const topic = blocks.get(memoryTopic(project, topicTitle(item)));
   return (scope && created <= scope.cutoff) || (topic && (topic.permanent || !item.explicit || created <= topic.cutoff));
 }
 
@@ -116,9 +116,14 @@ async function prepareBasic(db, project, rows, notes, blocked, apply, model, pro
 async function prepareSemantic(db, project, rows, notes, blocked, apply, model, profile) {
   const entries = [];
   const retained = new Set();
-  for (const item of semanticGroups(rows, project)) {
+  const items = semanticGroups(rows, project).filter((item) => {
     item.sources = item.sources.filter((r) => !forbidden(blocked, project, item, r.created_at));
-    if (!item.sources.length) continue;
+    return item.sources.length;
+  });
+  const conflicts = conflictingTopics(items);
+  for (const item of items) {
+    // Include exact repeats in conflict detection before reinforcing anything.
+    if (conflicts.has(topicTitle(item).normalize("NFKC").trim().toLowerCase())) continue;
     const sessions = new Map();
     for (const source of item.sources) {
       const prior = sessions.get(source.session_id);
@@ -227,6 +232,7 @@ async function organize({ workspace, project }, signal) {
   let tokens = null;
   let success = false;
   const waiting = [];
+  const diagnostics = {};
   try {
     const response = await fetch(profile.baseUrl.replace(/\/$/, "") + "/chat/completions", {
       method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
@@ -242,12 +248,22 @@ async function organize({ workspace, project }, signal) {
     }
     const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     if (Number.isSafeInteger(data.usage?.total_tokens) && data.usage.total_tokens > 0) tokens = data.usage.total_tokens;
-    const keep = semantic ? semanticActions(data.choices[0], plan) : selectedEvidence(data.choices[0].message.content, batch);
+    const keep = semantic ? semanticActions(data.choices[0], plan, diagnostics) : selectedEvidence(data.choices[0].message.content, batch);
     for (const entry of keep) {
       if (semantic && !entry.id && !entry.explicit && new Set(entry.sources.map((r) => r.session_id)).size < 2) {
         waiting.push(entry.runs[0]);
-      } else await apply(entry, permit.revision);
+      } else {
+        try {
+          await apply(entry, permit.revision);
+        } catch (error) {
+          // Each write owns a transaction. A concurrently edited or removed
+          // target must not cancel unrelated validated entries.
+          if (!semantic || !["memoryConflict", "notFound"].includes(error.message)) throw error;
+          console.warn("Skipped stale memory target");
+        }
+      }
     }
+    if (diagnostics.rejected) console.warn("Rejected invalid memory actions", diagnostics.rejected);
     success = true;
     return "sent";
   } finally {

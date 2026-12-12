@@ -40,12 +40,13 @@ test("chat prompt recalls personal and current project memories only", async (t)
     async query(sql, params) {
       if (sql.includes("FROM memory_settings")) return { rows: [settings] };
       if (sql.includes("FROM p5_projects")) return { rowCount: rows.has(params[1]) ? 1 : 0 };
+      if (sql.includes("SELECT id,revision FROM p3_memories")) return { rows: [rows.get(null), rows.get(params[1])] };
       if (sql.includes("FROM p3_memories")) return { rows: [rows.get(params[1])] };
       return {};
     },
   }));
-  const load = (project_id, writable) => withDatabaseScope({ workspaceId: workspace }, () =>
-    prepareMemory({ workspace_id: workspace, project_id, model: "qwen" }, "周报", writable));
+  const load = (project_id, writable, topic = "周报") => withDatabaseScope({ workspaceId: workspace }, () =>
+    prepareMemory({ workspace_id: workspace, project_id, model: "qwen" }, topic, writable));
   const prompt = async (projectId = null) => {
     const memory = await load(projectId, true);
     const profile = {};
@@ -63,6 +64,22 @@ test("chat prompt recalls personal and current project memories only", async (t)
   assert.deepEqual(automation.tools.map((t) => t.name), ["memory_search", "memory_read"]);
   assert.deepEqual(Object.keys(automation.files.project), [rows.get(project).id]);
   assert.deepEqual(Object.keys(automation.files.personal), [rows.get(null).id]);
+  const override = await load(project, true, "这次周报改成周一");
+  assert.deepEqual(override.tools.map((t) => t.name), ["memory_search", "memory_read"]);
+  assert.deepEqual(override.files.project, {});
+  const invoke = async (memory, name, args) => withDatabaseScope({ workspaceId: workspace }, async () => {
+    const result = await memory.tools.find((t) => t.name === name).execute("test", args);
+    return JSON.parse(result.content[0].text);
+  });
+  for (const managing of [false, true]) {
+    const memory = await load(project, true, managing ? "查看周报记忆" : "周报");
+    for (let i = 0; i < 3; i++) {
+      const search = await invoke(memory, "memory_search", { query: "周报" });
+      assert.equal(Array.isArray(search), managing || i === 0);
+      const read = await invoke(memory, "memory_read", { scope: "project", id: rows.get(project).id });
+      assert.equal(read.content, managing || i < 2 ? "甲项目" : undefined);
+    }
+  }
   settings.excluded = [project];
   assert.deepEqual((await load(project, true)).tools, []);
   settings.enabled = false;
