@@ -31,3 +31,8 @@ test("a new background note preserves history while revoked or replaced notes in
   assert.ok(canReplayMemory(prior, { stamp: "a", versions: [["new",1],["old",1]] }));
   assert.ok(!canReplayMemory(prior, { stamp: "a", versions: [["new",1],["old",2]] }));
 });
+
+test("basic serialization refuses sensitive batches without exposing or remapping evidence", () => {
+  const entries = [{text:"默认用英文回答"},{text:"以后周报用门禁码是1234"}];
+  assert.throws(() => extractionBody("qwen","synthetic",entries), {message:"Unsafe memory candidate"});
+});

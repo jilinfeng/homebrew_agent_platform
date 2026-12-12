@@ -27,7 +27,8 @@ test("full scope uses short directory and relevant complete notes, never sends p
     notes.push(sample, {...sample,id:"manual",title:"手工",locked:true,content:"manual".repeat(1000)},
       {...sample,id:"bad",title:"隐私",content:"password secret"}, {...sample,id:"archive",title:"已归档",stage:"archived"});
     const p = plan(["以后周报统一按月统计", ...inputs],notes);
-    assert.equal(p.catalog.length,size+3);
+    assert.equal(p.catalog.length,size+2);
+    assert.doesNotMatch(p.body,/隐私/);
     assert.ok(Buffer.byteLength(p.body)<=5200);
     assert.ok(p.batch.length >= 1 && p.batch.length<=15);
     assert.doesNotMatch(p.body,/private-id|hidden-|manualmanual|password secret|已归档/);
@@ -154,4 +155,48 @@ test("short credentials never enter sources or historical directory fields", () 
   ]);
   assert.doesNotMatch(p.body,/1234|2345|3456|隐藏标题对应的内容/);
   assert.ok(signalFor("以后排版用Pinyin",true));
+});
+
+test("unverified negative preferences cannot reinforce one another", () => {
+  const old = {...sample, kind:"preference", title:"表情", content:"以后不要用表情"};
+  const vote = {op:"REINFORCE",refs:["S1"],target:"M1"};
+  const rows = [{prompt:"以后不要用英文", run_id:"new", created_at:new Date()}];
+  const p = semanticRequest("qwen","fixture",semanticGroups(rows,null),[old]);
+  assert.throws(() => select(p,vote), /Invalid semantic/);
+  assert.equal(select(plan([old.content],[old]),vote)[0].content,old.content);
+});
+
+test("ADD counts only independent evidence for the selected claim", () => {
+  const add = {op:"ADD",refs:["S1","S2"]};
+  const unrelated = ["我平时上衣选纯棉","我通常鞋子选牛皮"];
+  for (const prompts of [unrelated, [...unrelated].reverse(), ["以后外套选深色","我通常鞋子选牛皮"]]) {
+    assert.throws(() => select(plan(prompts),add), /Invalid semantic/);
+  }
+  const p = plan([...unrelated,"以后外套选深色"]);
+  const writes = select(p,add,{op:"ADD",refs:["S3"]});
+  assert.deepEqual(writes.map((m) => m.runs),[["hidden-2"]]);
+  const repeated = plan([unrelated[0],unrelated[0]]);
+  assert.deepEqual(select(repeated,{op:"ADD",refs:["S1"]})[0].runs,["hidden-0","hidden-1"]);
+  const equivalent = plan(["请用英文回复","请用英文回答"]);
+  assert.deepEqual(select(equivalent,add)[0].runs,["hidden-0","hidden-1"]);
+});
+
+test("door codes and disguised short secrets never reach either organizer payload", () => {
+  const clean = "以后周报按月统计";
+  for (const secret of ["门禁码是1234","门锁码是AB","开门码是三七","门 禁 码 是 A B",
+    "door code AB","gate-code AB","取件码是１２","备用数字12-34","备用数字1 2 3","备用数字１２３４","备用数字123","备用数字١٢٣٤","数字一二三四"]) {
+    assert.equal(candidate("以后周报用"+secret,true),undefined,secret);
+    assert.equal(plan(["请记住我的"+secret]),null,secret);
+  }
+  const p = plan([clean,"请记住门禁码是1234"],[
+    {...sample,title:"门禁码",content:"秘密甲"},
+    {...sample,id:"summary",summary:"门锁码是AB"},
+    {...sample,id:"body",content:"开门码是三七"},
+    {...sample,id:"split",title:"秘密乙",summary:"备用数字",content:"门禁码是秘密乙"},
+    {...sample,id:"valid"},
+  ]);
+  assert.deepEqual(JSON.parse(JSON.parse(p.body).messages[1].content),{
+    sources:{S1:clean}, notes:"M1|周报|周报统一按自然周统计",
+  });
+  assert.equal(semanticRequest("qwen","fixture",[{text:"门禁码是1234"}],[]),null);
 });
