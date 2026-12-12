@@ -6,8 +6,10 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { digest, entryName, memoryDirectory, memoryDocument, migrateMemories, readMemoryFile } from "../src/capabilities/memory-files.js";
 import { searchMemories, validateMemory } from "../src/capabilities/memory.js";
+import { rawDatabase, withDatabaseScope } from "../src/database/client.js";
+import { runCapabilities } from "../src/capabilities/run-capabilities.js";
 
-test("memory migration is repeatable, round-trips Markdown and rejects linked or changed files", async (t) => {
+async function temporaryMemoryRoot(t) {
   const root = await mkdtemp(join(tmpdir(), "w6-store-"));
   const savedRoot = process.env.P1_DATA_DIR;
   process.env.P1_DATA_DIR = root;
@@ -16,6 +18,42 @@ test("memory migration is repeatable, round-trips Markdown and rejects linked or
     else process.env.P1_DATA_DIR = savedRoot;
     await rm(root, { recursive: true, force: true });
   });
+}
+
+test("chat prompt recalls personal and current project memories only", async (t) => {
+  await temporaryMemoryRoot(t);
+  const workspace = randomUUID();
+  const project = randomUUID();
+  const other = randomUUID();
+  const rows = new Map();
+  for (const [projectId, content] of [[null, "个人偏好"], [project, "甲项目"], [other, "乙项目"]]) {
+    const item = { id: randomUUID(), revision: 1, kind: "fact", title: "周报", locked: true, summary: "", content };
+    const dir = await memoryDirectory(workspace, projectId);
+    const raw = memoryDocument(item);
+    await writeFile(join(dir, "entries", entryName(item)), raw);
+    rows.set(projectId, { id: item.id, revision: 1, hash: digest(raw), projectId });
+  }
+  t.mock.method(rawDatabase(), "connect", async () => ({
+    release() {},
+    async query(sql, params) {
+      if (sql.includes("FROM p5_projects")) return { rowCount: rows.has(params[1]) ? 1 : 0 };
+      if (sql.includes("FROM p3_memories")) return { rows: [rows.get(params[1])] };
+      return {};
+    },
+  }));
+  const prompt = (projectId) => withDatabaseScope({ workspaceId: workspace }, async () =>
+    (await runCapabilities(workspace, "周报", null, undefined, {}, projectId)).prompt);
+  const scoped = await prompt(project);
+  assert.match(scoped, /甲项目/);
+  assert.match(scoped, /个人偏好/);
+  assert.doesNotMatch(scoped, /乙项目/);
+  const personal = await prompt();
+  assert.match(personal, /个人偏好/);
+  assert.doesNotMatch(personal, /甲项目|乙项目/);
+});
+
+test("memory migration is repeatable, round-trips Markdown and rejects linked or changed files", async (t) => {
+  await temporaryMemoryRoot(t);
   const row = { id: randomUUID(), workspace_id: randomUUID(), kind: "fact", title: "标题\n---", content: "# 月报\n\n---\n\n**自然月**" };
   const client = { query: async () => ({ rows: [row] }) };
   await migrateMemories(client);

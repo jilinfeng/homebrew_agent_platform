@@ -35,9 +35,18 @@ async function scopeFiles(client, workspace, projectId) {
 
 export async function listMemories(workspace, projectId = null) {
   if (databaseScope()?.workspaceId !== workspace) throw new RequestError("notFound", 404);
+  return readScopes(workspace, [projectId]);
+}
+
+async function readScopes(workspace, scopes) {
   return transaction(database(), async (client) => {
     await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,421809))", [workspace]);
-    return (await scopeFiles(client, workspace, projectId)).items;
+    const items = [];
+    for (const projectId of scopes) {
+      const scope = await scopeFiles(client, workspace, projectId);
+      for (const item of scope.items) items.push(item);
+    }
+    return items;
   });
 }
 
@@ -99,8 +108,9 @@ export function searchMemories(items, topic, preferences = false) {
   }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score).map(({ item }) => item);
 }
 
-export async function recallMemories(workspace, topic) {
+export async function recallMemories(workspace, topic, projectId = null) {
   if (databaseScope()?.workspaceId !== workspace) return [];
-  return searchMemories(await listMemories(workspace), topic, true).slice(0, 6)
+  const items = await readScopes(workspace, projectId === null ? [null] : [projectId, null]);
+  return searchMemories(items, topic, true).slice(0, 6)
     .map(({ kind, title, content }) => ({ kind, title, content }));
 }

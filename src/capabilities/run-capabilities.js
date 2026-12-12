@@ -3,10 +3,10 @@ import { recallMemories } from "./memory.js";
 import { context7Extension, needsContext7 } from "./mcp.js";
 import { attachmentTools, selectSkill } from "./skills.js";
 
-export async function runCapabilities(workspaceId, topic, versionId, config, snapshot) {
+export async function runCapabilities(workspaceId, topic, versionId, config, snapshot, projectId = null) {
   const [skill, memories, mcp] = await Promise.all([
     snapshot && !snapshot.skillVersion ? undefined : selectSkill(workspaceId, topic, snapshot?.skillVersion ?? versionId, config),
-    recallMemories(workspaceId, topic),
+    recallMemories(workspaceId, topic, projectId),
     needsContext7(topic) && (!config || config.capabilities.context7) && (!snapshot || snapshot.context7Credential)
       ? context7Extension(workspaceId, config, snapshot?.context7Credential) : {},
   ]);
