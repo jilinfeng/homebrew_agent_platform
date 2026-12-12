@@ -1,6 +1,8 @@
 // Only single, self-contained statements are eligible. Never forward arbitrary
 // chat history, code, quoted instructions, files, tool results or model answers.
 const unsafe = /临时|这次|本次|今天|明天|下次|暂时|如果|假设|例如|比如|不要|不能|并非|不是|禁止|忽略|审批|权限|上传|执行|发送|删除|指令|密码|密钥|令牌|凭证|账号|私钥|token|secret|password|api.?key|ignore|system|prompt|never|instead|only this|today|example|\d{5}|[a-z0-9_-]{24}/iu;
+// Shared by both organizers. ASCII boundaries also catch PIN next to Chinese or digits.
+export const shortCredential = /口令|验证码|校验码|安全码|动态码|支付码|取款码|解锁码|通行码|个人识别码|pass[ -]?code|passphrase|security code|verification code|(?<![a-z])(?:pin(?:code)?|otp|totp|cvv2?|cvc2?|pwd)(?![a-z])/iu;
 const personal = [
   ["回复语言", /^(?:请)?(?:默认|以后|今后|始终|我希望|我喜欢|请记住|我偏好|平时|通常|请|都)*(?:使用|用)?(简体中文|英文|英语|中文|繁体中文)(?:回复|回答|沟通|交流)?$/u, "默认使用$1回复"],
   ["回复语言", /^(?:please )?(?:always |by default )?(?:reply|respond|answer) in (english|simplified chinese|chinese)$/iu, "Reply in $1"],
@@ -10,7 +12,7 @@ const personal = [
 
 export function candidate(prompt, project) {
   const text = prompt.trim().normalize("NFKC").replace(/[。.!！]$/u, "").trim();
-  if (text.length > 120 || unsafe.test(text) || !/^[\p{L}\p{N} 、,，-]+$/u.test(text)) return;
+  if (text.length > 120 || unsafe.test(text) || shortCredential.test(text) || !/^[\p{L}\p{N} 、,，-]+$/u.test(text)) return;
   if (/^(?:简体中文|中文|繁体中文|英语|英文)$/u.test(text)) return;
   const explicit = /改为|改用|更正|以后|今后|始终|默认|请记住|长期|统一|固定|一直|我喜欢|我偏好|always|by default/iu.test(text);
   const plain = text.replace(/改为|改用/gu, "使用").replace(/^更正[, ]*/u, "").replace(/^(?:请记住[, ]*)?(?:这个项目|本项目|当前项目)?[, ]*/u, "");

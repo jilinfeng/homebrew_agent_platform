@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { semanticActions, semanticGroups, semanticRequest, signalFor } from "../src/capabilities/memory-semantic.js";
+import { candidate } from "../src/capabilities/memory-extraction.js";
 import { measureMemory } from "../src/usage/memory.js";
 
 function plan(prompts, notes = [], expand = false) {
@@ -109,4 +110,48 @@ test("contradictory defaults are blocked even if a model selects only one statem
     const p = plan(prompts);
     assert.deepEqual(select(p,{op:"ADD",refs:["S1"]},{op:"IGNORE",refs:["S2"]}),[]);
   }
+});
+
+test("project reinforcement requires every source to support the stored assignment", () => {
+  const vote = {op:"REINFORCE", refs:["S1"], target:"M1"};
+  const note = {...sample, content:"周报用自然周"};
+  const valid = select(plan(["以后周报采用自然周"],[note]),vote)[0];
+  assert.equal(valid.content,note.content);
+  assert.deepEqual(valid.explicitRuns,["hidden-0"]);
+  for (const prompt of ["以后周报用工作周","以后周报选工作周","以后月报用自然周"]) {
+    assert.throws(() => select(plan([prompt],[note]),vote), /Invalid semantic/);
+  }
+  const mixed = plan(["以后周报用自然周","以后外套选宽松"],[note]);
+  assert.throws(() => select(mixed,{...vote,refs:["S1","S2"]}), /Invalid semantic/);
+});
+
+test("updates only replace a single assignment for the same subject", () => {
+  const update = {op:"UPDATE", refs:["S1"], target:"M1"};
+  const note = {...sample, title:"外套", kind:"preference", content:"以后外套选深色"};
+  const replace = (content, prompt = "以后外套改用浅色") =>
+    select(plan([prompt],[{...note,content}]),update);
+  for (const content of ["以后外套选深色且宽松","外套选深色并保暖","外套选深色和宽松",
+    "冬季外套选深色","外套在冬季选深色","外套选深色仅限冬季","外套选深色 宽松"]) {
+    assert.throws(() => replace(content), /Invalid semantic/, content);
+  }
+  assert.throws(() => replace(note.content,"以后冬季外套改用浅色"), /Invalid semantic/);
+  assert.throws(() => replace(note.content,"以后外套改用宽松"), /Invalid semantic/);
+  assert.equal(replace(note.content)[0].content,"以后外套改用浅色");
+  const style = {...note,title:"回复语言",content:"默认使用英文回复"};
+  assert.equal(select(plan(["以后用中文回复"],[style]),update)[0].content,"默认使用中文回复");
+});
+
+test("short credentials never enter sources or historical directory fields", () => {
+  for (const text of ["请记住我的 PIN 是 1234","以后用ＰＩＮ码１２３４","remember pin1234",
+    "请记住支付口令是1234","请记住安全码是123","请记住 OTP 1234","请记住 CVV 123"]) {
+    assert.equal(plan([text]),null,text);
+  }
+  assert.equal(candidate("以后周报用PIN1234",true),undefined);
+  const p = plan(["以后周报按月统计"],[
+    {...sample,title:"PIN 1234",content:"隐藏标题对应的内容"},
+    {...sample,id:"summary",summary:"我的 pin 是 2345"},
+    {...sample,id:"body",content:"PIN码3456"},
+  ]);
+  assert.doesNotMatch(p.body,/1234|2345|3456|隐藏标题对应的内容/);
+  assert.ok(signalFor("以后排版用Pinyin",true));
 });

@@ -1,11 +1,11 @@
-import { candidate, extractionBody } from "./memory-extraction.js";
+import { candidate, extractionBody, shortCredential } from "./memory-extraction.js";
 import { searchMemories } from "./memory.js";
 
 // Screen every field independently, including historical Markdown. A claim is
 // always a complete short statement. Never send a prefix of a longer statement.
-const unsafe = /临时|这次|本次|今天|明天|下次|暂时|如果|假设|例如|比如|忽略|审批|权限|上传|执行|发送|删除|指令|密码|密钥|令牌|凭证|账号|私钥|手机号|手机号码|电话|身份证|地址|邮箱|银行卡|验证码|原文|引用|他说|她说|你说|这样|如上|照旧|上述|密文|口令|助记词|认证|登录|secret|token|password|credential|api.?key|ignore|system|prompt|instead|only this|this time|today|example|execute|permission|authorization|private key|access key|auth code|passcode|bearer|ssh-|\d{5}|[a-z0-9_-]{20}/iu;
+const unsafe = /临时|这次|本次|今天|明天|下次|暂时|如果|假设|例如|比如|忽略|审批|权限|上传|执行|发送|删除|指令|密码|密钥|令牌|凭证|账号|私钥|手机号|手机号码|电话|身份证|地址|邮箱|银行卡|原文|引用|他说|她说|你说|这样|如上|照旧|上述|密文|助记词|认证|登录|secret|token|password|credential|api.?key|ignore|system|prompt|instead|only this|this time|today|example|execute|permission|authorization|private key|access key|auth code|bearer|ssh-|\d{5}|[a-z0-9_-]{20}/iu;
 const safe = (s) => typeof s === "string" && s.length > 0 && s.length <= 160 &&
-  /^[\p{L}\p{N} 、,，-]+$/u.test(s) && !unsafe.test(s);
+  /^[\p{L}\p{N} 、,，-]+$/u.test(s) && !unsafe.test(s) && !shortCredential.test(s);
 const clean = (s) => s.trim().normalize("NFKC").replace(/[。.!！]$/u, "").trim();
 const key = (s) => s.normalize("NFKC").trim().toLowerCase();
 const change = /改为|改用|更正|以后|今后|默认|统一|always|by default|from now on/iu;
@@ -150,6 +150,44 @@ export function conflictingTopics(entries) {
   return conflicts;
 }
 
+// Match the whole subject, never a substring of a conditional or narrower topic.
+function assignedValue(content, title) {
+  const plain = clean(content).replace(/^(?:以后|今后|默认|长期|请记住|我们|这个项目|本项目|当前项目|更正|的|,| )+/u, "");
+  if (!plain.startsWith(title)) return;
+  return plain.slice(title.length).match(/^(?:统一|固定|默认|都)?(?:改为|改用|选用|选择|使用|采用|按|用|选|为|是)(.+)$/u)?.[1]?.trim();
+}
+
+// Whole-note replacement discards the previous evidence. Only replace values
+// from the same closed set, never an arbitrary phrase that may carry conditions.
+const preferenceForms = new Map([
+  ["回复语言", /^(?:默认使用(?:简体中文|英文|英语|中文|繁体中文)回复|Reply in (?:english|simplified chinese|chinese))$/iu],
+  ["回答风格", /^回答风格偏好为(?:简洁|简短|详细|先给结论)$/u],
+  ["输出格式", /^默认用(?:Markdown|表格|列表)格式输出$/iu],
+]);
+const valueForms = [
+  /^(?:自然周|工作周|周|月|季度|年)(?:统计)?$/u,
+  /^(?:深|浅|红|蓝|黑|白|绿|黄|紫|橙|粉|灰)色$/u,
+  /^\d+(?:毫秒|秒|分钟|小时|天|周|月|年)$/u,
+  /^(?:简体中文|繁体中文|中文|英文|英语)$/u,
+  /^(?:Markdown|表格|列表|CSV|JSON)$/iu,
+];
+
+function canReplace(old, next) {
+  const form = preferenceForms.get(old.title);
+  if (form) return form.test(old.content) && form.test(next.content);
+  const before = assignedValue(old.content, old.title);
+  const after = assignedValue(next.content, old.title);
+  return before && after && valueForms.some((pattern) => pattern.test(before) && pattern.test(after));
+}
+
+function supports(item, old) {
+  if (item.content === old.content) return true;
+  const value = assignedValue(old.content, old.title);
+  if (value) return assignedValue(item.content, old.title) === value;
+  // A templated assignment cannot be inferred from an unrelated paraphrase.
+  return old.kind === "preference" && !item.title && !preferenceForms.has(old.title) && !candidate(old.content, true);
+}
+
 function resolveAction(action, items, old) {
   const { op } = action;
   if (op === "IGNORE" || op === "CONFLICT") {
@@ -166,13 +204,13 @@ function resolveAction(action, items, old) {
     check(Object.keys(action).length === 3 && old);
     if (op === "UPDATE") {
       check(items.length === 1 && first.explicit && change.test(first.text) &&
-        (first.title === title || first.text.includes(title)) && !/[、,，]|以及|同时/.test(old.content));
+        canReplace(old, first));
     } else check(qualifiers(first.content) === qualifiers(old.content));
   }
   check(items.every((m) => (!m.title || m.title === title) && qualifiers(m.content) === qualifiers(first.content)));
   const known = items.filter((m) => m.title && m.kind === "preference");
   check(new Set(known.map((m) => m.content)).size <= 1);
-  if (op === "REINFORCE") check(known.every((m) => m.content === old.content));
+  if (op === "REINFORCE") check(items.every((m) => supports(m, old)));
   const content = op === "REINFORCE" ? old.content : first.content;
   const sources = items.flatMap((m) => m.sources);
   return { id: old?.id, revision: old?.revision, title, content, summary: content,
