@@ -19,7 +19,7 @@ export async function dailyBriefingInstructions() {
 }
 
 export async function draftBriefing(run, controller, capabilities = {
-  tools: [], extensions: [], extensionTools: [], mcpNames: [], prompt: "",
+  tools: [], extensions: [], extensionTools: [], mcpNames: [],
 }, model, usageMeter) {
   const { profile, searchKey, authorizeWeb } = model ?? await workspaceModel(run);
   const web = liveWebTools(searchKey, authorizeWeb);
@@ -53,7 +53,7 @@ export async function draftBriefing(run, controller, capabilities = {
       extensionTools: [...extensionTools, ...capabilities.mcpNames],
       systemPrompt: [
         "你是 Agent工作台的后台简报助手。只使用已授权的公开网页工具，始终用简体中文写 Markdown 简报。执行以下内置技能。",
-        skill, capabilities.prompt,
+        skill,
       ].filter(Boolean).join("\n\n"),
     });
     ({ session, manager } = await worker.openSession());

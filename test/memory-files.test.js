@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import { digest, entryName, memoryDirectory, memoryDocument, migrateMemories, readMemoryFile } from "../src/capabilities/memory-files.js";
 import { searchMemories, validateMemory } from "../src/capabilities/memory.js";
 import { rawDatabase, withDatabaseScope } from "../src/database/client.js";
-import { runCapabilities } from "../src/capabilities/run-capabilities.js";
+import { prepareMemory } from "../src/capabilities/memory-runtime.js";
+import { memoryEndpoint } from "../src/capabilities/memory-settings.js";
 
 async function temporaryMemoryRoot(t) {
   const root = await mkdtemp(join(tmpdir(), "w6-store-"));
@@ -33,16 +34,24 @@ test("chat prompt recalls personal and current project memories only", async (t)
     await writeFile(join(dir, "entries", entryName(item)), raw);
     rows.set(projectId, { id: item.id, revision: 1, hash: digest(raw), projectId });
   }
+  const settings = { enabled: true, excluded: [], version: randomUUID(), endpoints: { qwen: memoryEndpoint("qwen") } };
   t.mock.method(rawDatabase(), "connect", async () => ({
     release() {},
     async query(sql, params) {
+      if (sql.includes("FROM memory_settings")) return { rows: [settings] };
       if (sql.includes("FROM p5_projects")) return { rowCount: rows.has(params[1]) ? 1 : 0 };
       if (sql.includes("FROM p3_memories")) return { rows: [rows.get(params[1])] };
       return {};
     },
   }));
-  const prompt = (projectId) => withDatabaseScope({ workspaceId: workspace }, async () =>
-    (await runCapabilities(workspace, "周报", null, undefined, {}, projectId)).prompt);
+  const load = (project_id, writable) => withDatabaseScope({ workspaceId: workspace }, () =>
+    prepareMemory({ workspace_id: workspace, project_id, model: "qwen" }, "周报", writable));
+  const prompt = async (projectId = null) => {
+    const memory = await load(projectId, true);
+    const profile = {};
+    memory.bind(profile);
+    return (await profile.prepareContext({}, { contextWindow: 16384 })).systemPrompt;
+  };
   const scoped = await prompt(project);
   assert.match(scoped, /甲项目/);
   assert.match(scoped, /个人偏好/);
@@ -50,6 +59,14 @@ test("chat prompt recalls personal and current project memories only", async (t)
   const personal = await prompt();
   assert.match(personal, /个人偏好/);
   assert.doesNotMatch(personal, /甲项目|乙项目/);
+  const automation = await load(project, false);
+  assert.deepEqual(automation.tools.map((t) => t.name), ["memory_search", "memory_read"]);
+  assert.deepEqual(Object.keys(automation.files.project), [rows.get(project).id]);
+  assert.deepEqual(Object.keys(automation.files.personal), [rows.get(null).id]);
+  settings.excluded = [project];
+  assert.deepEqual((await load(project, true)).tools, []);
+  settings.enabled = false;
+  assert.equal((await load(null, true)).files, undefined);
 });
 
 test("memory migration is repeatable, round-trips Markdown and rejects linked or changed files", async (t) => {

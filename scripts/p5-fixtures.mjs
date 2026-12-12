@@ -159,7 +159,11 @@ async function stubs(spool, port, mode) {
       const authorized = request.headers.authorization === `Bearer synthetic-model-${scenario.account}`;
       const hasTools = scenario.present?.every((name) => tools?.some(({ function: tool }) => tool.name === name)) ?? true;
       const lacksTools = scenario.absent?.every((name) => !tools?.some(({ function: tool }) => tool.name === name)) ?? true;
-      if (!passed || !authorized || mismatch >= 0 || !hasTools || !lacksTools) {
+      const marker = "w6-private-marker";
+      const memoryOk = (!scenario.requireMemory || results.length > 0 || messages.some((m) =>
+        ["system", "developer"].includes(m.role) && text(m)?.includes(marker))) &&
+        (!scenario.noMemory || !JSON.stringify(messages).includes(marker));
+      if (!passed || !authorized || mismatch >= 0 || !hasTools || !lacksTools || !memoryOk) {
         const detail = mismatch < 0 ? "" : " " + steps[mismatch].name + " returned " + text(results[mismatch])?.slice(0, 240);
         steps = [];
         final = `P5 fixture failed: auth=${authorized}, tools=${hasTools && lacksTools}${detail}`;

@@ -5,6 +5,7 @@ import { ChevronRight } from "lucide-react";
 
 function approvalAction(tool, zh) {
   const labels = {
+    memory_edit: zh ? "保存记忆" : "Save memory",
     bash: zh ? "运行 Bash" : "Run Bash",
     write: zh ? "覆盖项目文件" : "Overwrite project file",
     edit: zh ? "编辑项目文件" : "Edit project file",
@@ -57,8 +58,8 @@ export function ToolApproval({ approval, decision, locale, workspaceName, decide
   const args = approval.args;
   const content = approval.content ?? args.content;
   const savingWorkspace = ["save_workspace_file", "write_workspace_file"].includes(approval.tool);
-  const projectTarget = approval.projectId && !savingWorkspace;
-  const target = projectTarget ? (zh ? "项目" : "Project") : (zh ? "工作区" : "Workspace");
+  const projectTarget = approval.projectId && !savingWorkspace && args.scope !== "personal";
+  const target = approval.tool === "memory_edit" && !projectTarget ? (zh ? "个人记忆（跨项目）" : "Personal memory (all projects)") : projectTarget ? (zh ? "项目" : "Project") : (zh ? "工作区" : "Workspace");
   async function submit(decision) {
     setSubmitted(true);
     setError("");

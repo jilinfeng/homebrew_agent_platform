@@ -33,13 +33,13 @@ export async function recentChats(workspaceId, query) {
 
 export async function chatHistory(workspaceId, id) {
   const { rows: [chat] } = await database().query(`
-    SELECT s.id, s.title, s.updated_at AS "updatedAt", s.project_id AS "projectId",
+    SELECT s.id, s.title, s.updated_at AS "updatedAt", s.temporary, s.project_id AS "projectId",
       (SELECT job.id FROM p1_runs agent JOIN p2_runs job ON job.execution_id=agent.id WHERE agent.session_id=s.id LIMIT 1) AS "automationRunId",
       coalesce((
         SELECT jsonb_agg(jsonb_build_object(
           'id', r.id, 'model', r.model, 'prompt', r.prompt, 'answer', r.answer,
           'thinkingLevel', r.thinking_level, 'thinking', r.thinking, 'usage', r.usage, 'approvalMode', r.approval_mode,
-          'legacyLinkBase', nullif(r.legacy_link_base, ''),
+          'memoryRefs', r.memory_context->'refs', 'legacyLinkBase', nullif(r.legacy_link_base, ''),
           'inputs', coalesce((
             SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'sha256', a.sha256) ORDER BY i.position)
             FROM unnest(r.input_artifacts) WITH ORDINALITY AS i(id, position) JOIN artifacts a ON a.id=i.id
@@ -88,7 +88,8 @@ export async function chatHistory(workspaceId, id) {
 }
 
 export async function createRun(workspaceId, { id, runId, model, locale, prompt, skillVersionId, thinkingLevel,
-  projectId = null, workDir, artifactIds, approvalMode = defaultApprovalMode, images = [] }) {
+  temporary, projectId = null, workDir, artifactIds, approvalMode = defaultApprovalMode, images = [] }) {
+  if (temporary !== undefined && typeof temporary !== "boolean") throw new RequestError("invalidMessage", 400);
   if (!approvalModes.includes(approvalMode)) throw new RequestError("invalidApprovalMode", 400);
   const reference = images[0]?.source?.path;
   const firstName = images[0]?.name || (typeof reference === "string" && reference.split("/").at(-1)) || (locale === "en" ? "Image" : "图片");
@@ -97,10 +98,10 @@ export async function createRun(workspaceId, { id, runId, model, locale, prompt,
   return transaction(database(), async (client) => {
     const project = projectId ? await getProject(client, workspaceId, projectId) : null;
     const added = await client.query(`
-      INSERT INTO p1_sessions(id, workspace_id, title, project_id) VALUES ($1, $2, $3, $4)
-      ON CONFLICT DO NOTHING RETURNING id`, [id, workspaceId, title, projectId]);
-    const { rows: [session] } = await client.query("SELECT id, project_id FROM p1_sessions WHERE id = $1 AND workspace_id = $2 FOR UPDATE", [id, workspaceId]);
-    if (!session || (projectId && session.project_id !== projectId)) throw new RequestError("notFound", 404);
+      INSERT INTO p1_sessions(id, workspace_id, title, project_id, temporary) VALUES ($1, $2, $3, $4, $5)
+      ON CONFLICT DO NOTHING RETURNING id`, [id, workspaceId, title, projectId, temporary ?? false]);
+    const { rows: [session] } = await client.query("SELECT id, project_id, temporary FROM p1_sessions WHERE id = $1 AND workspace_id = $2 FOR UPDATE", [id, workspaceId]);
+    if (!session || (temporary !== undefined && session.temporary !== temporary) || (projectId && session.project_id !== projectId)) throw new RequestError("notFound", 404);
     const { rows: [existing] } = await client.query("SELECT session_id FROM p1_runs WHERE id = $1", [runId]);
     if (existing) {
       if (existing.session_id !== id) throw new RequestError("notFound", 404);

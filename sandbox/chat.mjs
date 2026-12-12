@@ -11,12 +11,12 @@ const maxRead = 64 * 1024;
 const maxOutput = 16 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-async function pathFor(name, create = false) {
+async function pathFor(name, create = false, memory = false) {
   if (typeof name !== "string" || name.length > 512) throw new Error("Invalid sandbox path");
   let root = directory;
   if (name.startsWith("/")) {
     const [, mount, ...relative] = name.split("/");
-    if (!["work", "output", "tmp"].includes(mount)) throw new Error("Invalid sandbox path");
+    if (!["work", "output", "tmp"].includes(mount) && !(memory && mount === "memory")) throw new Error("Invalid sandbox path");
     root = "/" + mount;
     name = relative.join("/");
   }
@@ -34,8 +34,8 @@ async function pathFor(name, create = false) {
   return join(root, leaf);
 }
 
-async function read(name, limit) {
-  const handle = await open(await pathFor(name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+async function read(name, limit, memory = false) {
+  const handle = await open(await pathFor(name, false, memory), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.nlink !== 1 || info.size > limit) throw new Error("File is not a supported text file");
@@ -144,7 +144,7 @@ async function execute({ operation, name, content, oldText, newText, command, ex
   switch (operation) {
     case "inspect": return { content: await inspect(name) };
     case "fingerprint": return { version: await workFingerprint() };
-    case "read": return { content: await read(name, maxRead) };
+    case "read": return { content: await read(name, maxRead, true) };
     case "export": return { content: await read(name, maxFile) };
     case "import": await write(name, content, true); return {};
     case "write":
