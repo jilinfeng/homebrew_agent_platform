@@ -169,6 +169,9 @@ try {
       if (!applied.has("memory-organizer.sql")) {
         await applyMigration(client, "memory-organizer.sql", "./migrations/memory-organizer.sql");
       }
+      if (!applied.has("memory-lifecycle.sql")) {
+        await applyMigration(client, "memory-lifecycle.sql", "./migrations/memory-lifecycle.sql");
+      }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`
         GRANT USAGE ON SCHEMA pgboss TO workbench_web, workbench_worker;

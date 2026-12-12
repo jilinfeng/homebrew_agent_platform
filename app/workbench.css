@@ -553,3 +553,7 @@ input[type="file"]:disabled::file-selector-button { opacity: .65; cursor: defaul
 .memory-settings input { accent-color: var(--accent); }
 .memory-settings small, .memory-settings span { color: var(--muted); }
 .composer-context .automation-button[aria-pressed="true"] { color: var(--accent); background: var(--soft-green); }
+.memory-management { margin: 12px 0; font-size: 13px; color: var(--muted); }
+.memory-management summary { cursor: pointer; overflow-wrap: anywhere; }
+.memory-management label { display: flex; align-items: center; gap: 6px; margin-block: 12px; }
+.memory-management .automation-controls { flex-wrap: wrap; }

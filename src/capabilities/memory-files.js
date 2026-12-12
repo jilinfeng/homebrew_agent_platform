@@ -18,7 +18,11 @@ export async function memoryDirectory(workspace, project) {
     await mkdir(dir, { mode: 0o700 }).catch((e) => { if (e.code !== "EEXIST") throw e; });
     if (!(await lstat(dir)).isDirectory()) throw new RequestError("fileForbidden", 400);
   }
-  return resolve(dir, "..");
+  const rootDir = resolve(dir, "..");
+  const archive = join(rootDir, "archive");
+  await mkdir(archive, { mode: 0o700 }).catch((e) => { if (e.code !== "EEXIST") throw e; });
+  if (!(await lstat(archive)).isDirectory()) throw new RequestError("fileForbidden", 400);
+  return rootDir;
 }
 
 export function memoryDocument({ id, revision, kind, title, content, locked, summary }) {
@@ -28,8 +32,10 @@ export function memoryDocument({ id, revision, kind, title, content, locked, sum
   return `---\n${header}\n---\n\n${content}\n`;
 }
 
+export const memoryFolder = (item) => item.stage === "archived" ? "archive" : "entries";
+
 export async function readMemoryFile(dir, row) {
-  const file = await open(join(dir, "entries", entryName(row)), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const file = await open(join(dir, memoryFolder(row), entryName(row)), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await file.stat();
     if (!info.isFile() || info.nlink !== 1 || info.size > 24576) throw new Error("Invalid memory file");
@@ -45,7 +51,7 @@ export async function readMemoryFile(dir, row) {
 }
 
 export function memoryIndex(items) {
-  const lines = items.map((item) => {
+  const lines = items.filter((m) => m.stage !== "archived" && !m.expired).map((item) => {
     const label = item.title.replace(/[\[\]<>\\\r\n]/g, " ");
     return `- [${label}](entries/${entryName(item)})`;
   });
@@ -67,10 +73,15 @@ export async function publishFile(dir, name, text) {
 // Only committed database pointers are authoritative. Run under the workspace
 // lock after commit, never delete the old file before a transaction commits.
 export async function reconcileFiles(dir, items) {
-  const keep = new Set(items.map(entryName));
   await publishFile(dir, "MEMORY.md", memoryIndex(items));
-  for (const name of await readdir(join(dir, "entries"))) {
-    if (!keep.has(name) && /^[0-9a-f-]{36}\.\d+\.md$/.test(name)) await unlink(join(dir, "entries", name));
+  for (const folder of ["entries", "archive"]) {
+    const keep = new Set(items.filter((m) => memoryFolder(m) === folder).map(entryName));
+    if (folder === "entries") {
+      for (const item of items) if (item.previousHash) keep.add(entryName({ ...item, revision: item.revision - 1 }));
+    }
+    for (const name of await readdir(join(dir, folder))) {
+      if (!keep.has(name) && /^[0-9a-f-]{36}\.\d+\.md$/.test(name)) await unlink(join(dir, folder, name));
+    }
   }
 }
 

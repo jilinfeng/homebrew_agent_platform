@@ -3,7 +3,7 @@ import { tokenEstimate } from "../usage/runtime.js";
 import { database } from "../database/client.js";
 import { RequestError } from "../workbench/request.js";
 import { digest } from "./memory-files.js";
-import { recallScope, saveMemory, searchMemories, validateMemory } from "./memory.js";
+import { visibleMemory, recallScope, saveMemory, searchMemories, validateMemory } from "./memory.js";
 import { memoryEndpoint, memorySettings } from "./memory-settings.js";
 
 const scopeOf = (item) => item.projectId ? "project" : "personal";
@@ -113,7 +113,7 @@ async function loadMemory(run, topic, writable) {
     const current = await memorySettings(workspace, client);
     if (current.version !== settings.version || !current.models.includes(run.model)) throw conflict();
     const { rows } = await client.query(`SELECT id,revision FROM p3_memories
-      WHERE workspace_id=$1 AND (project_id IS NULL OR project_id=$2)`, [workspace, run.project_id]);
+      WHERE workspace_id=$1 AND (project_id IS NULL OR project_id=$2) AND ${visibleMemory}`, [workspace, run.project_id]);
     const versions = new Map(rows.map((row) => [row.id, row.revision]));
     if (items.some((m) => versions.get(m.id) !== m.revision)) throw conflict();
   }

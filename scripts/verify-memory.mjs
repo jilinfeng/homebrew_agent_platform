@@ -79,7 +79,26 @@ export async function testMemory({ http, json, chat, chatRun, eventually, ownerA
   assert.equal(revoked.error, "approvalChanged");
   assert.equal((await json(path, ownerA)).find((row) => row.id === created.id).content, "w6-approved");
   await finish(await run(off, edit.id));
-  await json(entry, { ...ownerA, method: "DELETE", data: { revision: saved.revision } });
+  const transition = (action, revision, expect = 200, owner = ownerA) =>
+    json(entry, { ...owner, method: "PATCH", expect, data: { action, revision } });
+  await transition("archive", saved.revision, 404, ownerB);
+  await transition("archive", saved.revision);
+  const archived = (await json(path, ownerA)).find((row) => row.id === created.id);
+  assert.equal(archived.stage, "archived");
+  await transition("restore", saved.revision, 409);
+  const restored = await transition("restore", archived.revision);
+  assert.equal(restored.stage, "long");
+  assert.equal(restored.locked, true);
+  assert.equal(restored.content, saved.content);
+  await json(entry, { ...ownerA, method: "DELETE", data: { revision: restored.revision } });
+  const project = await json("/api/projects", { ...ownerA, expect: 201, data: { name: "Scoped archive", git: false, files: [] } });
+  const isolated = await json(path, { ...ownerA, expect: 201, data: { ...note, projectId: project.id } });
+  const clear = { action: "clear", projectId: project.id, versions: [[isolated.id, isolated.revision]] };
+  await http(path + "-scope", { ...ownerB, data: clear, expect: 404 });
+  await http(path + "-scope", { ...ownerA, data: { ...clear, versions: [] }, expect: 409 });
+  await json(path + "-scope", { ...ownerA, data: clear });
+  assert.deepEqual(await json(path + "?projectId=" + project.id, ownerA), []);
+  assert.ok((await json(path, ownerA)).length > 0);
   if (initial.organizer === "qwen") {
     const off = await json(settings, ownerA);
     assert.equal(off.automatic, false);
