@@ -8,7 +8,9 @@ export async function verifyNotificationMobile({ link, approval, denied }) {
       await wait(() => evaluate("document.querySelector('.storage-notice')?.textContent.includes('此通知链接不可访问')"),
         "foreign-account denial");
       assert.equal(await evaluate("document.querySelector('.tool-approval') === null"), true);
-      await evaluate(`document.querySelector('button[aria-label="退出登录"]').click()`);
+      await evaluate('document.querySelector(".open-nav").click()');
+      await wait(() => evaluate('!!document.querySelector(".sidebar.is-open .sidebar-sign-out")'), "sidebar sign-out");
+      await evaluate('document.querySelector(".sidebar-sign-out").click()');
     }
     await signIn("a", !denied);
     if (approval) {
