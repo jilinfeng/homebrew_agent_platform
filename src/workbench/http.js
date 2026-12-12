@@ -42,6 +42,15 @@ export async function requestJson(request, maxBytes = 100000) {
   if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
     throw new RequestError("invalidFormat", 415);
   }
+  const body = await readRequestBody(request, maxBytes);
+  try {
+    return JSON.parse(body.toString("utf8"));
+  } catch {
+    throw new RequestError("invalidFormat", 400);
+  }
+}
+
+export async function readRequestBody(request, maxBytes) {
   const reader = request.body?.getReader();
   if (!reader) throw new RequestError("invalidFormat", 400);
   const chunks = [];
@@ -57,7 +66,7 @@ export async function requestJson(request, maxBytes = 100000) {
       }
       chunks.push(value);
     }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return Buffer.concat(chunks);
   } catch (error) {
     if (error instanceof RequestError) throw error;
     throw new RequestError("invalidFormat", 400);

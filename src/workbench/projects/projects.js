@@ -5,7 +5,9 @@ import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path";
 import { database, transaction } from "../../database/client.js";
 import { RequestError, uuid } from "../request.js";
-import { projectEntries, projectFiles, projectPath, readProjectText, validateDirectory, writeProjectText } from "./files.js";
+import { workspaceUploadBytes } from "../workspaces/files.js";
+import { imageFileName } from "../chat/image-limits.js";
+import { readProjectBytes, projectEntries, projectFiles, projectPath, readProjectText, validateDirectory, writeProjectText } from "./files.js";
 import { checkStaticHTML, csvPreview, htmlPreviewPolicy } from "../artifacts/preview.js";
 import { budgetLimitErrors } from "../../usage/limits.js";
 
@@ -119,14 +121,14 @@ async function storeProjectText(workspace, limit, directory, path, content) {
   await writeProjectText(directory, path, content);
 }
 
-export async function initializeProjectChat(client, project, session) {
+export async function initializeProjectChat(client, project, session, imageBytes = 0) {
   if (!project.git) return;
   await projectLock(client, project.id);
   const base = sessionDir(project, session);
   const shared = await rev(gitRoot(project), "HEAD");
   const limit = await lockStorage(client, project.workspace_id);
   if (limit != null) await allowGrowth(project.workspace_id, limit,
-    await treeBytes(gitRoot(project), shared) - await storedBytes(join(base, "files")));
+    await treeBytes(gitRoot(project), shared) - await storedBytes(join(base, "files")) + imageBytes);
   await mkdir(join(base, "files"), { recursive: true, mode: 0o700 });
   const exists = await lstat(join(base, "git", ".git")).catch((error) => {
     if (error.code !== "ENOENT") throw error;
@@ -202,8 +204,10 @@ export async function projectBrowser(workspaceId, id, session, path, mode) {
     const root = join(base, "files");
     try {
       if (mode === "directory") return { path, entries: await projectEntries(root, path) };
-      const content = await readProjectText(root, path, { preview: true });
       const name = projectPath(path).at(-1);
+      const content = mode === "download" && imageFileName(name)
+        ? await readProjectBytes(root, path, workspaceUploadBytes)
+        : await readProjectText(root, path, { preview: true });
       const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
       if (mode === "download") {
         return new Response(content, { headers: { ...headers, "Content-Type": "application/octet-stream",

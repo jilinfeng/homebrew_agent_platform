@@ -11,6 +11,7 @@ import { liveWebTools, readWebSources, webSourcesMarkdown } from "../agent-runti
 import { dailyBriefingInstructions } from "../automations/briefing.js";
 import { startAutomationWorker } from "../automations/worker.js";
 import { runNotificationWorker } from "../notifications/worker.js";
+import { promptImages } from "../workbench/chat/images.js";
 import { activeStatuses, appendRunEvent } from "../workbench/chat/chats.js";
 import { RequestError } from "../workbench/request.js";
 import { database, scopedLockedConnection, transaction, withDatabaseScope } from "../database/client.js";
@@ -497,7 +498,11 @@ async function runJob(lock, run, releaseSession) {
       await withProjectToolLock(tool, applyDecision);
     }
     if (!paused && saved) await session.agent.continue();
-    if (!saved) await session.prompt(run.prompt, { expandPromptTemplates: false });
+    if (!saved) {
+      const images = await promptImages(client, run.workspace_id, run.id);
+      if (images.length && !session.model?.input.includes("image")) throw new RequestError("imageModelRequired", 409);
+      await session.prompt(run.prompt, { expandPromptTemplates: false, ...(images.length && { images }) });
+    }
     await session.waitForIdle();
     usageMeter.check();
     if (stopReason !== "stop") failure = "incomplete";

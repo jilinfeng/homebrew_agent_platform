@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { access } from "node:fs/promises";
+import { join } from "node:path";
+import sharp from "sharp";
 import { once } from "node:events";
 import pg from "pg";
 
@@ -121,8 +124,24 @@ export async function testResources({ http, json, chat, chatRun, eventually, a, 
     const gitProject = await json("/api/projects", { ...ownerA, expect: 201,
       data: { name: "A3 Git storage", git: true, files: [{ path: "old.txt", content: "old" }] },
     });
-    const used = (await quota(a.workspaceId)).storage.bytes;
+    const storage = (await quota(a.workspaceId)).storage;
+    assert.ok(storage.images > 0);
+    const used = storage.bytes;
+    assert.equal(used, storage.files + storage.projects + storage.artifacts + storage.images);
     await set(a.workspaceId, { storageBytes: used + 6 });
+    assert.deepEqual(await json(files + "?name=quota.bin", { ...ownerA, expect: 429,
+      headers: { "Content-Type": "application/octet-stream" }, body: Buffer.alloc(7),
+    }), { error: "resourceStorageFull" });
+    await http(files + "?name=quota.bin", { ...ownerA, expect: 404 });
+    const imageChat = randomUUID();
+    const upload = new FormData();
+    upload.set("message", JSON.stringify({ id: imageChat, runId: randomUUID(), model: "deepseek", projectId: gitProject.id }));
+    const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: "#ffffff" } }).png().toBuffer();
+    upload.append("images", new File([png], "over-quota.png", { type: "image/png" }));
+    assert.deepEqual(await json("/api/chat", { ...ownerA, body: upload, expect: 429 }), { error: "resourceStorageFull" });
+    await http("/api/workbench/chats/" + imageChat, { ...ownerA, expect: 404 });
+    await assert.rejects(access(join(process.env.P1_DATA_DIR, "projects", a.workspaceId, gitProject.id, "worktrees", imageChat)),
+      { code: "ENOENT" });
     const writes = await Promise.all(["one", "two"].map((part) => http(files, { ...ownerA,
       data: { name: `a3-${part}.txt`, content: "123456" }, expect: [200, 429],
     })));

@@ -99,6 +99,7 @@ export async function createWorker({
     api: "openai-completions",
     models: [{
       ...(builtIn ?? localModel),
+      ...(profile.allowImages === false && { input: ["text"] }),
       baseUrl,
       ...(smokeContext || !builtIn ? { contextWindow: 16384, maxTokens: 4096 } : {}),
     }],

@@ -1,3 +1,4 @@
+import { supportsImageInput } from "../agent-runtime/model-options.js";
 import { database } from "../database/client.js";
 import { RequestError } from "../workbench/request.js";
 
@@ -15,7 +16,7 @@ export async function workbenchModelOptions(config) {
   const { rows: [{ bindings }] } = await database().query("SELECT workbench_scope.model_binding_status() AS bindings");
   return {
     defaultModel: config.defaultModel,
-    models: config.models.map((id) => ({ id, configured: bindings[id] === true })),
+    models: config.models.map((id) => ({ id, configured: bindings[id] === true, imageInput: supportsImageInput(id) })),
   };
 }
 

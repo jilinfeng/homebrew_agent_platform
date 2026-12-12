@@ -1,9 +1,10 @@
+import { readChatImage } from "../../../../src/workbench/chat/images.js";
 import { decideApproval } from "../../../../src/workbench/chat/approval.js";
 import { cancelRun, chatHistory, recentChats } from "../../../../src/workbench/chat/chats.js";
 import { RequestError, uuid } from "../../../../src/workbench/request.js";
-import { listFiles, readWorkspaceFile, saveWorkspaceFile } from "../../../../src/workbench/workspaces/files.js";
+import { downloadWorkspaceFile, listFiles, saveWorkspaceFile, workspaceUploadBytes } from "../../../../src/workbench/workspaces/files.js";
 import { artifactCatalog, artifactResponse, getArtifact } from "../../../../src/workbench/artifacts/artifacts.js";
-import { json, requestJson, streamEvents, workbenchHandler } from "../../../../src/workbench/http.js";
+import { json, readRequestBody, requestJson, streamEvents, workbenchHandler } from "../../../../src/workbench/http.js";
 
 export const runtime = "nodejs";
 
@@ -19,6 +20,9 @@ export const GET = workbenchHandler(async (request, workspaceId, { parts }) => {
   }
   if (resource === "runs" && parts.length === 3 && uuid.test(id) && action === "events") {
     return streamEvents(request, workspaceId, id);
+  }
+  if (resource === "chat-images" && parts.length === 2 && uuid.test(id)) {
+    return readChatImage(workspaceId, id, new URL(request.url).searchParams.has("thumbnail"));
   }
   if (resource === "artifacts" && parts.length === 1) {
     const query = new URL(request.url).searchParams;
@@ -40,10 +44,10 @@ export const GET = workbenchHandler(async (request, workspaceId, { parts }) => {
     }
   }
   if (resource === "files" && parts.length === 1) {
-    const name = new URL(request.url).searchParams.get("name");
-    if (name === null) return json(await listFiles(workspaceId));
-    const text = await readWorkspaceFile(workspaceId, name);
-    return new Response(text, {
+    const params = new URL(request.url).searchParams;
+    const name = params.get("name");
+    if (name === null) return json(await listFiles(workspaceId, { uploads: !params.has("text") }));
+    return new Response(await downloadWorkspaceFile(workspaceId, name), {
       headers: {
         "Content-Type": "application/octet-stream",
         "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
@@ -66,8 +70,13 @@ export const POST = workbenchHandler(async (request, workspaceId, { parts }) => 
     return json({ ok: true });
   }
   if (resource === "files" && parts.length === 1) {
-    const input = await requestJson(request, 430000);
-    await saveWorkspaceFile(workspaceId, input?.name, input?.content);
+    if (request.headers.get("content-type") === "application/octet-stream") {
+      const name = new URL(request.url).searchParams.get("name");
+      await saveWorkspaceFile(workspaceId, name, await readRequestBody(request, workspaceUploadBytes));
+    } else {
+      const input = await requestJson(request, 430000);
+      await saveWorkspaceFile(workspaceId, input?.name, input?.content);
+    }
     return json({ ok: true });
   }
   throw new RequestError("notFound", 404);

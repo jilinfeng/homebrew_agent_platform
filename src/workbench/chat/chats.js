@@ -5,6 +5,7 @@ import { budgetLimitErrors } from "../../usage/limits.js";
 import { checkedSkillVersion } from "../../capabilities/skills.js";
 import { RequestError } from "../request.js";
 import { checkProjectDirectory, getProject, initializeProjectChat } from "../projects/projects.js";
+import { storeChatImages } from "./images.js";
 import { executionArtifacts, executionOptions } from "../projects/execution.js";
 import { approvalModes, defaultApprovalMode } from "./approval-modes.js";
 
@@ -38,6 +39,10 @@ export async function chatHistory(workspaceId, id) {
             SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'sha256', a.sha256) ORDER BY i.position)
             FROM unnest(r.input_artifacts) WITH ORDINALITY AS i(id, position) JOIN artifacts a ON a.id=i.id
             WHERE a.workspace_id=s.workspace_id
+          ), '[]'::jsonb),
+          'images', coalesce((
+            SELECT jsonb_agg(jsonb_build_object('id', image.id, 'name', image.name) ORDER BY image.position)
+            FROM p1_chat_images image WHERE image.run_id=r.id AND image.workspace_id=s.workspace_id
           ), '[]'::jsonb),
           'approval', CASE WHEN r.status = 'running' THEN r.approval - 'saved' END,
           'approvalDecision', r.approval_decision,
@@ -77,10 +82,11 @@ export async function chatHistory(workspaceId, id) {
 }
 
 export async function createRun(workspaceId, { id, runId, model, locale, prompt, skillVersionId, thinkingLevel,
-  projectId = null, workDir, artifactIds, approvalMode = defaultApprovalMode }) {
+  projectId = null, workDir, artifactIds, approvalMode = defaultApprovalMode, images = [] }) {
   if (!approvalModes.includes(approvalMode)) throw new RequestError("invalidApprovalMode", 400);
-  const title = Array.from(prompt.replace(/\s+/g, " ")).slice(0, 34).join("");
+  const title = Array.from((prompt || images[0]?.name || "").replace(/\s+/g, " ")).slice(0, 34).join("");
   const options = executionOptions({ workDir, artifactIds });
+  const imageBytes = images.reduce((sum, image) => sum + image.bytes.length, 0);
   return transaction(database(), async (client) => {
     const project = projectId ? await getProject(client, workspaceId, projectId) : null;
     const added = await client.query(`
@@ -104,12 +110,16 @@ export async function createRun(workspaceId, { id, runId, model, locale, prompt,
     await executionArtifacts(workspaceId, session.project_id, options.artifactIds, client);
     const config = await runtimeConfig(client);
     requireModel(config, model);
+    if (images.length) {
+      const { rows: [{ bindings }] } = await client.query("SELECT workbench_scope.model_binding_status() AS bindings");
+      if (bindings[model] !== true) throw new RequestError("modelCredentialUnavailable", 503);
+    }
     const skill = await checkedSkillVersion(client, workspaceId, skillVersionId, config);
     const denied = await queueLimit(client);
     if (denied) throw new RequestError(denied, 429);
     if (added.rowCount && project) {
       await checkProjectDirectory(project, null, options.workDir);
-      await initializeProjectChat(client, project, id);
+      await initializeProjectChat(client, project, id, imageBytes);
     }
     await checkProjectDirectory(boundProject, id, options.workDir);
     const inserted = await client.query(`
@@ -118,6 +128,7 @@ export async function createRun(workspaceId, { id, runId, model, locale, prompt,
       ON CONFLICT (id) DO NOTHING`,
     [runId, id, model, locale, prompt, skill, workspaceId, thinkingLevel ?? null, options.workDir, options.artifactIds, approvalMode]);
     if (!inserted.rowCount) throw new RequestError("notFound", 404);
+    if (images.length) await storeChatImages(client, workspaceId, runId, images, imageBytes);
     await client.query("UPDATE p1_sessions SET updated_at = clock_timestamp() WHERE id = $1", [id]);
     return { id, runId };
   }).catch(async (error) => {

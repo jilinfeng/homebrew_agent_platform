@@ -1,7 +1,7 @@
 export const capabilityCopy = {
   "zh-CN": {
     title: "专家与技能", skills: "技能", connectors: "连接器", memory: "记忆",
-    automatic: "自动匹配技能", automaticShort: "自动匹配", selectSkill: "技能版本", import: "导入技能", version: "版本标识",
+    automatic: "自动匹配技能", chooseSkill: "指定技能", selectSkill: "技能版本", import: "导入技能", version: "版本标识",
     keywords: "自动匹配词（逗号分隔）", skillFile: "SKILL.md", attachments: "附件（可选）",
     directory: "附件目录", manualOnly: "仅手动选择", versions: "已导入版本",
     noSkills: "还没有导入技能。", noAttachments: "无附件", enable: "启用", disable: "停用",
@@ -33,7 +33,7 @@ export const capabilityCopy = {
   },
   en: {
     title: "Experts & skills", skills: "Skills", connectors: "Connectors", memory: "Memory",
-    automatic: "Match a skill automatically", automaticShort: "Auto match", selectSkill: "Skill version", import: "Import skill", version: "Version identifier",
+    automatic: "Match a skill automatically", chooseSkill: "Choose skill", selectSkill: "Skill version", import: "Import skill", version: "Version identifier",
     keywords: "Matching phrases (comma-separated)", skillFile: "SKILL.md", attachments: "Attachments (optional)",
     directory: "Attachment directory", manualOnly: "Manual selection only", versions: "Imported versions",
     noSkills: "No skills have been imported.", noAttachments: "No attachments", enable: "Enable", disable: "Disable",

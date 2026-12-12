@@ -48,7 +48,7 @@ export async function testConfiguration({ http, json, chat, chatRun, eventually,
     assert.equal(localConfig.effective.tools.write, 1);
     assert.equal(localConfig.effective.tools.edit, 1);
     assert.equal(localConfig.effective.capabilities.context7, false);
-    assert.deepEqual((await json("/api/capabilities", ownerA)).modelOptions.models, [{ id: "qwen", configured: true }]);
+    assert.deepEqual((await json("/api/capabilities", ownerA)).modelOptions.models, [{ id: "qwen", configured: true, imageInput: false }]);
     assert.equal((await json("/api/capabilities/context7", ownerA)).enabled, false);
     await http("/api/capabilities/context7", { ...ownerA, method: "PATCH", data: { enabled: true, credential: "workbench-attempt" }, expect: 403 });
 

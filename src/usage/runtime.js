@@ -19,8 +19,15 @@ export function recoverRunUsage(client, kind, runId) {
   return client.query("SELECT workbench_scope.recover_usage($1,$2)", [kind, runId]);
 }
 
-function tokenEstimate(value) {
-  return Buffer.byteLength(JSON.stringify(value), "utf8");
+export function tokenEstimate(value, model) {
+  let imageTokens = 0;
+  const metadata = JSON.stringify(value, (_key, item) => {
+    if (item?.type !== "image" || typeof item.data !== "string" || typeof item.mimeType !== "string") return item;
+    // DeepSeek Flash bills at most 1024 tokens per image, independent of Base64 size.
+    if (model.input.includes("image")) imageTokens += 1024;
+    return { type: item.type, mimeType: item.mimeType };
+  });
+  return Buffer.byteLength(metadata, "utf8") + imageTokens;
 }
 
 export function createUsageMeter(client, kind, run) {
@@ -91,7 +98,7 @@ export function createUsageMeter(client, kind, run) {
     return lazyStream(model, async () => {
       const signal = options?.signal;
       signal?.throwIfAborted();
-      const inputEstimate = tokenEstimate(context);
+      const inputEstimate = tokenEstimate(context, model);
       const ticket = await reserve("model", randomUUID(), null, inputEstimate, options?.maxTokens ?? model.maxTokens);
       return (async function* () {
         let terminal = false;
@@ -114,7 +121,7 @@ export function createUsageMeter(client, kind, run) {
               const message = event.type === "done" ? event.message : event.error;
               const count = message.usage?.totalTokens;
               const observed = Number.isSafeInteger(count) && count > 0 ? count : null;
-              const estimated = observed === null && event.type === "done" ? inputEstimate + tokenEstimate(message.content) : null;
+              const estimated = observed === null && event.type === "done" ? inputEstimate + tokenEstimate(message.content, model) : null;
               await settle(ticket, event.type === "done" ? "completed" : started ? "unknown" : "failed", observed, estimated);
               terminal = true;
               if (started && !signal?.aborted) await observeConnector(client, run.model, event.type === "done");
