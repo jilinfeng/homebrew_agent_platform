@@ -69,3 +69,48 @@
 「遗忘与清理」中的清空操作包含当前范围全部条目、归档及历史版本，不受搜索条件影响。提交时校验列表版本，冲突时刷新再确认。清空之前的对话不能通过待处理队列或进行中的请求写回。逐条删除后，同范围同标题仅接受新的明确约定。勾选禁止重新学习可同时阻止明确约定，之后可按完整标题解除。限制按规范化标题匹配，不做语义识别，无法阻止不同标题的同义内容。清空不会删除原始对话，也不会自动关闭未来整理。
 
 同步升级 Web 和 Worker 并执行数据库迁移。Worker 启动时和此后每小时检查到期元数据，即使关闭自动整理也会清理。归档、清理、同内容补充证据与晋升均不请求模型。Worker 离线时物理清理会延后，运行时仍按截止时间过滤。沿用 W6.3 的两组验证命令，覆盖跨会话证据、删除来源、归档与恢复、范围隔离和请求中途清空。
+
+## W6.5 语义整理试用
+
+升级前停止旧 Worker，备份 PostgreSQL 和工作区卷，再运行 migrate 并同步更新 Web 和 Worker。迁移会更换后台准入函数签名。三个扩展选项独立控制，默认全部关闭。
+
+| 选项 | 行为 |
+| --- | --- |
+| `MEMORY_SEMANTIC=1` | 向用户提供「语义整理（试用）」开关。仍须配置整理模型、授权接收记忆、开启自动整理，并单独勾选语义整理。可在管理页撤销。修改设置会清空待处理队列 |
+| `MEMORY_EXPAND_BATCH=1` | 仅当语义候选积压超过 15 个时允许扩大到 30 个、8000 字节输入及 2000 token 输出。账号上限变为滚动 24 小时 4 次、4 万 token，每月 120 万，范围冷却 6 小时。与普通档共用平台和账号账本 |
+| `MEMORY_ISOLATED_MODELS=1` | 仅适用于不同模型路由拥有独立容量的部署。其他模型的前台活动不再阻挡整理，同模型活跃、排队或近两分钟使用仍让路。共享推理资源时保留默认值 |
+
+默认语义档每批最多 15 个候选，5200 字节输入、1600 token 输出，保持 W6.3 的 6800 token 预占和频率上限。每次检查读取一个范围内最多 256 个待处理轮次。相同短句合并，同内容已保存时直接补证。模型只看经过筛选的自足用户短句、同范围可用标题和预算允许的完整摘要或短正文，不看助手回复和历史聊天。模型按批内编号建议新增、强化、纠正、忽略或冲突。程序校验后用原句或已有标准表达写入。指代不清、未见完整旧值、需要合并多个不同约定时保守跳过。推理输出仍可能判断错误，真实模型验收前仅用于测试。
+
+基础整理和语义整理都会在候选提取和请求构造时筛查凭证。命中助记词（含 seed phrase、recovery phrase、mnemonic）、门禁码、门锁码、PIN、OTP、CVV 等标识，或去掉空格、逗号、顿号和连字符后出现连续三位及以上数字（含常见中文数字）时跳过。历史记忆的标题、摘要或正文任一字段命中，整条记录不进入模型目录。此规则也可能跳过年份等普通数值，仍不能识别所有无标识或混淆过的凭证。
+
+语义新增和强化在计入来源前逐条核对证据。仅接受正文一致（含模板标准化后相同），或能核实主体和赋值一致的陈述。同一主体、条件和赋值一致的复述可以合并补证，即使模型拆成多条新增或强化动作，也会重新核对整组证据。无法核实的合并建议会整组跳过，不累计支持会话。语义纠正仅允许覆盖同一主题下的标准偏好，或同一主体、同类的单一值（统计周期、颜色、时长、语言、格式）。复合约定、条件不明或无法确认值类型时保留原记录，可手工编辑。
+
+模型响应格式合法但证据不足时，Worker 只记录跳过数量，按正常请求结算用量，即使整批没有写入也不计入模型熔断。请求失败、响应无法解析或整批引用非法仍按失败结算。
+
+前台在工具可用且上下文足够时提示 Agent 按需换词查询。授权关闭和临时会话保持原行为。记忆工具返回结果可进入后续请求。每次推理的记忆占用记在原用量行的 `memory_usage` 中。计数使用 Pi 上下文序列化字节，粗估按 ASCII 每四个字符、其他每个 UTF-16 单元约一 token。该值不能代表供应商分词或缓存折扣。工具后推理可能还包含其他任务，不能把整次费用叠加到估计值中。
+
+数据库运维可用以下只读查询检查过去 24 小时的记忆开销和当前队列。查询只返回统计量。
+
+```sql
+SELECT run_type, count(*) AS requests, sum(charged_tokens) AS total_charged,
+  sum((memory_usage->>'estimatedTokens')::bigint) AS memory_estimate,
+  sum((memory_usage->>'injectedBytes')::bigint) AS injection_bytes,
+  sum((memory_usage->>'guidanceBytes')::bigint) AS guidance_bytes,
+  sum((memory_usage->>'toolBytes')::bigint) AS tool_bytes,
+  sum((memory_usage->>'resultBytes')::bigint) AS result_bytes,
+  count(*) FILTER (WHERE (memory_usage->>'followup')::boolean) AS followups
+FROM workbench_usage.ledger
+WHERE metric='model' AND state='settled' AND created_at>now()-interval '24 hours'
+GROUP BY run_type;
+
+SELECT count(*) AS pending, count(*) FILTER (WHERE awaiting) AS waiting_for_support,
+  now()-min(queued) AS oldest
+FROM memory_pending WHERE due<=now();
+```
+
+### 离线验证
+
+- `node scripts/verify-semantic-load.mjs` 用 1000 个会话、10000 轮模拟单范围装批。假设起始已积压一天，资源空闲且预算充足。100 条进入候选，合并同句后剩 80 个。40 条和 100 条旧记忆两组均能完整提供精简目录。普通档 24 小时提交 30 个，积压 50 个。扩容档三批提交 80 个。这里只计算提交能力，未模拟推理质量或实际写入率。
+- `node scripts/evaluate-memory.mjs` 检查 100 组合成样本。加 `export` 输出 JSONL 测试请求，模型名 offline 需由测试运行器替换。用 `node scripts/evaluate-memory.mjs score responses.json` 对按样本 id 索引的首个 choice 对象评分。仅比较受约束动作和目标匹配，不替代人工标注、真实模型对照和前台使用评测。脚本本身不访问外部端点。
+- `W6_TEST_ORGANIZER=1 bash scripts/verify-workbench.sh` 验证受限 Worker 和模拟模型。`MEMORY_SEMANTIC=1 MEMORY_ORGANIZER_MODEL=qwen bash scripts/verify-workbench.sh` 验证 Web 授权、召回和计量。试用前先执行 `npm run build:web`。

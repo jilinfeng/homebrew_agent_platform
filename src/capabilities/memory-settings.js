@@ -23,12 +23,15 @@ export function organizerTarget() {
 }
 
 export async function memorySettings(workspace, client = database()) {
-  const { rows: [row] } = await client.query(`SELECT enabled,version,endpoints,organizer,
+  const { rows: [row] } = await client.query(`SELECT enabled,version,endpoints,organizer,semantic,
     ARRAY(SELECT id FROM p5_projects p WHERE p.workspace_id=$1 AND p.id=ANY(s.excluded)) AS excluded
     FROM memory_settings s WHERE workspace_id=$1`, [workspace]);
   const destinations = Object.fromEntries(models.map((m) => [m, destination(m)]));
   const organizer = organizerModel();
   return {
+    semanticAvailable: Boolean(organizer && process.env.MEMORY_SEMANTIC === "1"),
+    semantic: Boolean(process.env.MEMORY_SEMANTIC === "1" && row?.semantic && organizer &&
+      row.organizer === organizer && row.endpoints[organizer] === destinations[organizer].hash),
     organizer, automatic: Boolean(row?.enabled && organizer && row.organizer === organizer &&
       row.endpoints[organizer] === destinations[organizer].hash),
     enabled: row?.enabled ?? true, version: row?.version ?? null, destinations,
@@ -53,11 +56,14 @@ export function updateMemorySettings(workspace, input) {
     if (typeof input.automatic !== "boolean" || (input.automatic && (!organizer || input.organizer !== organizer || !input.enabled || !input.models.includes(organizer)))) {
       throw new RequestError("invalidMemory", 400);
     }
-    const values = [workspace, input.enabled, Object.fromEntries(input.models.map((m) => [m, memoryEndpoint(m)])), input.excluded, input.automatic ? organizer : null];
+    if (input.semantic === true && (!input.automatic || process.env.MEMORY_SEMANTIC !== "1")) {
+      throw new RequestError("invalidMemory", 400);
+    }
+    const values = [workspace, input.enabled, Object.fromEntries(input.models.map((m) => [m, memoryEndpoint(m)])), input.excluded, input.automatic ? organizer : null, input.semantic === true];
     const result = input.version === null
-      ? await client.query("INSERT INTO memory_settings(workspace_id,enabled,endpoints,excluded,organizer) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", values)
-      : await client.query(`UPDATE memory_settings SET enabled=$2,endpoints=$3,excluded=$4,organizer=$5,version=gen_random_uuid()
-          WHERE workspace_id=$1 AND version=$6`, [...values, input.version]);
+      ? await client.query("INSERT INTO memory_settings(workspace_id,enabled,endpoints,excluded,organizer,semantic) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING", values)
+      : await client.query(`UPDATE memory_settings SET enabled=$2,endpoints=$3,excluded=$4,organizer=$5,semantic=$6,version=gen_random_uuid()
+          WHERE workspace_id=$1 AND version=$7`, [...values, input.version]);
     if (!result.rowCount) throw new RequestError("memoryConflict", 409);
     return memorySettings(workspace, client);
   });

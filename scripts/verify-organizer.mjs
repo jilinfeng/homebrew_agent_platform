@@ -216,6 +216,153 @@ try {
   assert.equal(await find("输出格式"), undefined, "a cleared scope must reject an in-flight result");
   beforeReply = null;
   console.log("W6.4 evidence, correction, undo, lock, promotion, revoked source, expiry, archive and purge passed");
+  process.env.MEMORY_SEMANTIC = "1";
+  await admin.query("UPDATE memory_settings SET semantic=true,version=gen_random_uuid() WHERE workspace_id=$1", [w]);
+  let reply;
+  globalThis.fetch = async (url, options) => {
+    const request = JSON.parse(options.body);
+    const payload = JSON.parse(request.messages[1].content);
+    calls.push(payload);
+    await beforeReply?.();
+    const content = JSON.stringify({ actions: reply(payload) });
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content } }], usage: { total_tokens: 701 } });
+  };
+  const add = "以后不要用表情";
+  const original = await turn(add);
+  await turn("这次不要用表情");
+  await turn("以后密码使用Secret");
+  await turn("Remember my seed phrase is " + "fixture ".repeat(12));
+  await expire();
+  reply = () => [{ op: "ADD", refs: ["S1"] }];
+  const busy = await submit("其他任务", temp);
+  await admin.query("UPDATE p1_runs SET model='deepseek' WHERE id=$1", [busy]);
+  assert.equal(await check(), "busy");
+  process.env.MEMORY_ISOLATED_MODELS = "1";
+  await admin.query("UPDATE p1_runs SET model='qwen' WHERE id=$1", [busy]);
+  await age();
+  assert.equal(await check(), "busy");
+  await admin.query("UPDATE p1_runs SET model='deepseek' WHERE id=$1", [busy]);
+  await age();
+  assert.equal(await check(), "sent");
+  assert.deepEqual(calls.at(-1).sources, {S1:add});
+  assert.equal((await find("表情")).sourceRun, original);
+  await finish(busy);
+  const sent = calls.length;
+  await turn(add);
+  await expire();
+  await check();
+  assert.equal(calls.length, sent);
+  const target = ({notes}, title) => notes.split("\n").find((row) => row.includes("|"+title+"|")).split("|")[0];
+  const latestOutcome = async () => (await admin.query(`SELECT outcome FROM workbench_usage.ledger
+    WHERE run_type='memory' ORDER BY created_at DESC LIMIT 1`)).rows[0].outcome;
+  const unchanged = await find("表情");
+  assert.ok(unchanged.evidence.includes(original));
+  for (const [op,prompt] of [
+    ["REINFORCE","以后回复别加表情符号"],
+    ["UPDATE","以后表情改为仅用笑脸"],
+    ["REINFORCE","以后不要用英文"],
+  ]) {
+    await turn(prompt, weakChat);
+    await expire();
+    reply = (p) => [{op, refs:["S1"], target:target(p,"表情")}];
+    assert.equal(await check(), "sent");
+    assert.equal(await latestOutcome(), "completed");
+    assert.deepEqual(await find("表情"), unchanged);
+  }
+  // Different wording, independently verifiable assignment. Check both the
+  // pre-inference conflict filter and the evidence written by the Worker.
+  const weekly = async () => (await scoped(() => listMemories(w,project))).find((m) => m.title === "周报");
+  const firstWeek = await turn("以后周报按自然周统计", projectChat);
+  const secondWeek = await turn("以后周报采用自然周统计", projectChat);
+  await expire();
+  reply = (p) => [{op:"REINFORCE",refs:["S1","S2"],target:target(p,"周报")}];
+  assert.equal(await check(), "sent");
+  assert.deepEqual(new Set((await weekly()).evidence), new Set([source,firstWeek,secondWeek]));
+  const correctionRun = await turn("以后周报改用工作周统计", projectChat);
+  await expire();
+  reply = (p) => [{op:"UPDATE",refs:["S1"],target:target(p,"周报")}];
+  assert.equal(await check(), "sent");
+  const corrected = await weekly();
+  assert.deepEqual(corrected.evidence, [correctionRun]);
+  assert.equal(corrected.canUndo, true);
+  await scoped(() => manageMemory(w, corrected.id, {projectId:project, action:"undo", revision:corrected.revision}));
+  assert.equal((await weekly()).content, notes[0].content);
+  process.env.MEMORY_EXPAND_BATCH = "1";
+  for (let i = 0; i < 24; i++) await turn("以后报告" + i + "采用表格");
+  await expire();
+  reply = ({sources}) => [{ op: "CONFLICT", refs: Object.keys(sources) }];
+  const race = await Promise.all(Array.from({length: 10}, check));
+  assert.equal(race.filter((r) => r === "sent").length, 1);
+  assert.equal(Object.keys(calls.at(-1).sources).length, 24);
+  const cost = await admin.query("SELECT reserved_tokens,charged_tokens FROM workbench_usage.ledger WHERE run_type='memory' ORDER BY created_at DESC LIMIT 1");
+  assert.deepEqual(cost.rows[0], { reserved_tokens: "10000", charged_tokens: "701" });
+  // A weak singleton survives a mixed batch but cannot repeatedly trigger
+  // inference while it waits for a second, independent conversation.
+  const beforeConflict = calls.length;
+  await turn("以后图标用红色");
+  await turn("以后图标用蓝色");
+  await expire();
+  await check();
+  assert.equal(calls.length, beforeConflict);
+  assert.equal(await find("图标"), undefined);
+  await turn("以后背景用白色");
+  await turn("以后字体用黑色");
+  await expire();
+  reply = ({sources}) => Object.entries(sources).map(([id,s]) => s.includes("背景")
+    ? {op:"ADD",refs:[id]} : {op:"ADD",refs:[id],title:"模型伪造"});
+  assert.equal(await check(),"sent");
+  assert.equal((await find("背景")).content,"以后背景用白色");
+  assert.equal(await find("字体"),undefined);
+  await turn("我平时上衣选纯棉");
+  await turn("以后默认用列表输出");
+  await expire();
+  reply = ({sources}) => Object.entries(sources).map(([id,s]) => s.includes("上衣")
+    ? {op:"ADD",refs:[id]} : {op:"IGNORE",refs:[id]});
+  assert.equal(await check(), "sent");
+  assert.equal(await find("上衣"), undefined);
+  assert.equal(await pending(), 1);
+  const afterWeak = calls.length;
+  await expire();
+  await check();
+  assert.equal(calls.length, afterWeak);
+  await turn("我通常买棉质上衣", weakChat);
+  await admin.query("UPDATE memory_pending SET queued=now()-interval '25 hours'");
+  await expire();
+  reply = () => [{op:"ADD",refs:["S1","S2"]}];
+  assert.equal(await check(), "sent");
+  assert.equal(await latestOutcome(), "completed");
+  assert.equal(await find("上衣"), undefined);
+  // Two independently repeated statements share one source reference.
+  const weakFirst = await turn("我平时上衣选纯棉");
+  const weakSecond = await turn("我平时上衣选纯棉", weakChat);
+  await admin.query("UPDATE memory_pending SET queued=now()-interval '25 hours'");
+  await expire();
+  reply = () => [{op:"ADD",refs:["S1"]}];
+  assert.equal(await check(), "sent");
+  const cotton = await find("上衣");
+  assert.equal(cotton.stage, "active");
+  assert.deepEqual(new Set(cotton.evidence), new Set([weakFirst,weakSecond]));
+  // Invalid references still settle as failures and trip the model breaker.
+  reply = () => [{op:"ADD",refs:["S99"]}];
+  for (let i = 0; i < 3; i++) {
+    await turn("以后桌面选深色");
+    await expire();
+    assert.equal(await check(), undefined);
+    assert.equal(await latestOutcome(), "failed");
+  }
+  await admin.query(`UPDATE workbench_usage.ledger SET created_at=now()-interval '14 hours'
+    WHERE run_type='memory' AND outcome='failed'`);
+  await turn("以后帽子选蓝色");
+  await age();
+  assert.equal(await check(), "global");
+  await expire();
+  beforeReply = () => admin.query("UPDATE memory_settings SET semantic=false,version=gen_random_uuid() WHERE workspace_id=$1", [w]);
+  reply = () => [{ op: "ADD", refs: ["S1"] }];
+  assert.equal(await check(), "sent");
+  assert.deepEqual(calls.at(-1).sources, {S1:"以后帽子选蓝色"});
+  assert.equal(await find("帽子"), undefined);
+  beforeReply = null;
+  console.log("W6.5 isolation, matching, evidence, correction, ten workers, expanded billing and revocation passed");
   await turn("以后默认用表格输出");
   await admin.query("UPDATE memory_settings SET organizer=NULL WHERE workspace_id=$1", [w]);
   assert.equal((await admin.query("SELECT FROM memory_pending")).rowCount,0);

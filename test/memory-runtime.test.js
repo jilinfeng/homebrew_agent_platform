@@ -45,3 +45,14 @@ test("temporary sessions have no memory surface and old transcripts require the 
   assert.equal(canReplayMemory(prior, { ...prior, versions: [] }), false);
   assert.equal(canReplayMemory(prior, { ...prior, versions: [["id", 2]] }), false);
 });
+
+test("synonyms improve recall without treating every personal preference as relevant", () => {
+  const duty = note("值班",{kind:"decision",content:"每九天换一次"});
+  const ticket = note("工单",{kind:"decision",content:"缺陷记录统一编号"});
+  const coat = note("外套",{summary:"我只喜欢深色外套"});
+  const items = [coat,duty,ticket];
+  assert.deepEqual(memorySelection(items,"之前约定的轮班周期是什么").refs.map(r=>r.id),[duty.id]);
+  assert.deepEqual(memorySelection(items,"问题登记用什么前缀").refs.map(r=>r.id),[ticket.id]);
+  assert.deepEqual(memorySelection(items,"我买上衣一般喜欢什么面料").refs,[]);
+  assert.deepEqual(memorySelection(items,"17 加 28 等于多少").refs,[]);
+});

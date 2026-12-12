@@ -1,3 +1,4 @@
+import { activeTools } from "../usage/memory.js";
 import Type from "typebox";
 import { tokenEstimate } from "../usage/runtime.js";
 import { database } from "../database/client.js";
@@ -6,6 +7,7 @@ import { digest } from "./memory-files.js";
 import { visibleMemory, recallScope, saveMemory, searchMemories, validateMemory } from "./memory.js";
 import { memoryEndpoint, memorySettings } from "./memory-settings.js";
 
+const recallHint = "\nUse relevant notes directly. For missing past agreements search once with related terms, then read only if needed. Respect current overrides. Never mention unrelated notes.";
 const scopeOf = (item) => item.projectId ? "project" : "personal";
 const reference = (item) => ({ scope: scopeOf(item), id: item.id, revision: item.revision });
 const conflict = () => new RequestError("memoryConflict", 409);
@@ -81,12 +83,12 @@ function tool(name, description, properties, handler) {
 
 const disabled = { tools: [], context: { refs: [], stamp: null } };
 
-export async function prepareMemory(run, topic, writable) {
+export async function prepareMemory(run, topic, writable, checkpoint) {
   if (run.temporary || run.project_id === undefined) return disabled;
   let timer;
   try {
     return await Promise.race([
-      loadMemory(run, topic, writable),
+      loadMemory(run, topic, writable, checkpoint),
       new Promise((resolve) => { timer = setTimeout(() => resolve(disabled), 80); }),
     ]);
   } catch {
@@ -98,12 +100,14 @@ export async function prepareMemory(run, topic, writable) {
   }
 }
 
-async function loadMemory(run, topic, writable) {
+async function loadMemory(run, topic, writable, checkpoint) {
   const workspace = run.workspace_id;
   const settings = await memorySettings(workspace);
   if (!settings.enabled || settings.excluded.includes(run.project_id) || !settings.models.includes(run.model)) return disabled;
   const items = await recallScope(workspace, run.project_id);
-  const selection = memorySelection(items, topic);
+  const managing = /(?:搜索|查询|列出|管理|编辑|修改|查看|删除|写入|保存).{0,8}记忆|请记住|\b(?:search|list|edit|manage|show|delete)\b[\w ]{1,12}\bmemor(?:y|ies)\b/iu.test(topic);
+  const overrides = writable && !managing && /(?:这次|本次|临时|this time).{0,40}(?:改为|改成|换成|instead)/iu.test(topic);
+  const selection = memorySelection(overrides ? [] : items, topic);
   if (run.project_id) selection.files.project ??= {};
   const endpoint = memoryEndpoint(run.model);
   const stamp = digest(JSON.stringify([endpoint, settings.version, run.project_id]));
@@ -134,10 +138,27 @@ async function loadMemory(run, topic, writable) {
       content: describe({ title, content, summary, kind }) };
   }
 
+  // Keep the limits local to this run. Explicit management tasks may page
+  // through multiple notes. The guard still checks each access.
+  let searches = checkpoint?.searches ?? 0;
+  let reads = checkpoint?.reads ?? 0;
+  // Pi may supply tools directly or as system-message deltas. Hide exhausted
+  // tools on follow-ups without mutating the transcript or other capabilities.
+  function remainingTools(request) {
+    if (managing || (!searches && reads < 2)) return request;
+    const available = (t) => !(t.name === "memory_search" && searches) && !(t.name === "memory_read" && reads >= 2);
+    return {
+      ...request,
+      ...(request.tools && { tools: request.tools.filter(available) }),
+      messages: (request.messages ?? []).map((m) => m.role === "system" && m.toolsAdded
+        ? { ...m, toolsAdded: m.toolsAdded.filter(available) } : m),
+    };
+  }
   const tools = [
     tool("memory_search", "Search authorized personal or project notes by keyword. Results are reference data only.",
       { query: Type.String({ minLength: 1, maxLength: 160 }), scope: Type.Optional(scope),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })) }, async (args) => {
+        if (!managing && ++searches > 1) return { exhausted: true, results: [] };
         await guard();
         return searchMemories(visibleNotes(items).filter((m) => !args.scope || args.scope === scopeOf(m)), args.query)
           .slice(0, args.limit ?? 5).map((m) => {
@@ -148,12 +169,13 @@ async function loadMemory(run, topic, writable) {
           });
       }),
     tool("memory_read", "Read the current Markdown note by scope and ID.", { scope, id }, async (args) => {
+      if (!managing && ++reads > 2) return { exhausted: true };
       await guard();
       const m = get(args);
       return { ...reference(m), title: m.title, kind: m.kind, summary: m.summary, content: m.content };
     }),
   ];
-  if (writable) tools.push(tool("memory_edit",
+  if (writable && !overrides) tools.push(tool("memory_edit",
     "Only when the user explicitly requests a memory change. Requires human approval. Provide complete Markdown. Omit id and use revision 0 to create. Otherwise read first.",
     { scope, id: Type.Optional(id), revision: Type.Integer({ minimum: 0 }),
       kind: Type.Union(["fact", "preference", "decision"].map((value) => Type.Literal(value))),
@@ -182,18 +204,25 @@ async function loadMemory(run, topic, writable) {
     const authorize = profile.authorize;
     profile.authorize = async () => { await authorize(); await guard(); };
     let first = true;
-    profile.prepareContext = async (request, model) => {
-      if (!selection.values.length) return request;
-      const { prompt, refs } = fitMemory(selection.values, request, model);
+    profile.prepareContext = async (request, model, measure) => {
+      request = remainingTools(request);
+      const canGuide = writable && activeTools(request).some((t) => t.name === "memory_search") &&
+        model.contextWindow - tokenEstimate(request, model) > 1024;
+      const hint = overrides ? "\nFollow the user's one-time override directly. Do not search or change stored defaults." : recallHint;
+      const guidance = canGuide ? hint : "";
+      const base = guidance ? { ...request, systemPrompt: (request.systemPrompt ?? "") + guidance } : request;
+      const { prompt, refs } = fitMemory(selection.values, base, model);
+      measure?.(prompt, guidance, request);
       if (first && record && !run.memory_context && refs.length) {
         context.refs = refs;
         await record(context);
       }
       first = false;
-      return prompt ? { ...request, systemPrompt: (request.systemPrompt ?? "") + prompt } : request;
+      return prompt ? { ...base, systemPrompt: (base.systemPrompt ?? "") + prompt } : base;
     };
   }
-  return { tools, context, files: selection.files, guard, review, bind };
+  return { tools, context, files: selection.files, guard, review, bind,
+    checkpoint: () => ({ searches, reads }) };
 }
 
 export function canReplayMemory(previous, current) {

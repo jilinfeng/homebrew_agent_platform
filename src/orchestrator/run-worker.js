@@ -309,7 +309,7 @@ async function runJob(lock, run, releaseSession) {
     const config = await runtimeConfig(client);
     const model = await workspaceModel(run, run.thinking_level ?? undefined, config);
     const web = liveWebTools(model.searchKey, model.authorizeWeb);
-    const memory = await prepareMemory(run, run.prompt, !run.automated);
+    const memory = await prepareMemory(run, run.prompt, !run.automated, saved?.memoryQuota);
     const { rows: [prior] } = await client.query(`SELECT memory_context FROM p1_runs
       WHERE session_id=$1 AND status='completed' ORDER BY created_at DESC, id DESC LIMIT 1`, [run.session_id]);
     const replay = canReplayMemory(prior?.memory_context, memory.context);
@@ -340,7 +340,7 @@ async function runJob(lock, run, releaseSession) {
     const imported = new Map(saved?.imported);
     if (saved && saved.sandbox !== sandbox) throw new RequestError("approvalChanged", 409);
     const saveProgress = () => ({
-      usage: turnUsage(), imported: [...imported], sources: [...fetched], sandbox,
+      usage: turnUsage(), memoryQuota: memory.checkpoint?.(), imported: [...imported], sources: [...fetched], sandbox,
       artifacts: [...artifacts.values()].map(({ id, name, bytes }) => ({ id, name, content: bytes.toString("utf8") })),
     });
     const save = (workspace, name, content) => saveWorkspaceFile(workspace, name, content, {

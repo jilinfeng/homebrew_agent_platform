@@ -9,6 +9,7 @@ import { searchMemories, validateMemory } from "../src/capabilities/memory.js";
 import { rawDatabase, withDatabaseScope } from "../src/database/client.js";
 import { prepareMemory } from "../src/capabilities/memory-runtime.js";
 import { memoryEndpoint } from "../src/capabilities/memory-settings.js";
+import { activeTools } from "../src/usage/memory.js";
 
 async function temporaryMemoryRoot(t) {
   const root = await mkdtemp(join(tmpdir(), "w6-store-"));
@@ -40,12 +41,13 @@ test("chat prompt recalls personal and current project memories only", async (t)
     async query(sql, params) {
       if (sql.includes("FROM memory_settings")) return { rows: [settings] };
       if (sql.includes("FROM p5_projects")) return { rowCount: rows.has(params[1]) ? 1 : 0 };
+      if (sql.includes("SELECT id,revision FROM p3_memories")) return { rows: [rows.get(null), rows.get(params[1])] };
       if (sql.includes("FROM p3_memories")) return { rows: [rows.get(params[1])] };
       return {};
     },
   }));
-  const load = (project_id, writable) => withDatabaseScope({ workspaceId: workspace }, () =>
-    prepareMemory({ workspace_id: workspace, project_id, model: "qwen" }, "周报", writable));
+  const load = (project_id, writable, topic = "周报", checkpoint) => withDatabaseScope({ workspaceId: workspace }, () =>
+    prepareMemory({ workspace_id: workspace, project_id, model: "qwen" }, topic, writable, checkpoint));
   const prompt = async (projectId = null) => {
     const memory = await load(projectId, true);
     const profile = {};
@@ -63,6 +65,34 @@ test("chat prompt recalls personal and current project memories only", async (t)
   assert.deepEqual(automation.tools.map((t) => t.name), ["memory_search", "memory_read"]);
   assert.deepEqual(Object.keys(automation.files.project), [rows.get(project).id]);
   assert.deepEqual(Object.keys(automation.files.personal), [rows.get(null).id]);
+  const override = await load(project, true, "这次周报改成周一");
+  assert.deepEqual(override.tools.map((t) => t.name), ["memory_search", "memory_read"]);
+  assert.deepEqual(override.files.project, {});
+  const invoke = async (memory, name, args) => withDatabaseScope({ workspaceId: workspace }, async () => {
+    const result = await memory.tools.find((t) => t.name === name).execute("test", args);
+    return JSON.parse(result.content[0].text);
+  });
+  for (const [topic, managing] of [["周报", false], ['"memory_search","memory_read"', false],
+    ["查看周报记忆", true], ["Search my memories", true]]) {
+    const memory = await load(project, true, topic);
+    for (let i = 0; i < 3; i++) {
+      const search = await invoke(memory, "memory_search", { query: "周报" });
+      assert.equal(Array.isArray(search), managing || i === 0);
+      const read = await invoke(memory, "memory_read", { scope: "project", id: rows.get(project).id });
+      assert.equal(read.content, managing || i < 2 ? "甲项目" : undefined);
+    }
+    const profile = {};
+    memory.bind(profile);
+    const request = { tools: [memory.tools[0]], messages: [{ role: "system", toolsAdded: memory.tools.slice(1) }] };
+    const prepared = await profile.prepareContext(request, { contextWindow: 16384, input: ["text"] });
+    assert.deepEqual(activeTools(prepared).map((t) => t.name), managing
+      ? ["memory_search", "memory_read", "memory_edit"] : ["memory_edit"]);
+    assert.equal(activeTools(request).length, 3);
+    const resumed = await load(project, true, topic, memory.checkpoint());
+    assert.equal(Array.isArray(await invoke(resumed, "memory_search", { query: "周报" })), managing);
+    const resumedRead = await invoke(resumed, "memory_read", { scope: "project", id: rows.get(project).id });
+    assert.equal(resumedRead.content, managing ? "甲项目" : undefined);
+  }
   settings.excluded = [project];
   assert.deepEqual((await load(project, true)).tools, []);
   settings.enabled = false;
