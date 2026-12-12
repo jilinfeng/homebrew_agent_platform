@@ -28,7 +28,8 @@ async function getConnection(workspaceId) {
 
 export async function context7Settings(workspaceId) {
   const [{ enabled, credential }, config] = await Promise.all([getConnection(workspaceId), runtimeConfig()]);
-  return { enabled: config.capabilities.context7 && enabled && Boolean(credential), hasCredential: Boolean(credential), tools: context7Tools };
+  const status = !config.capabilities.context7 ? "restricted" : !credential ? "missing" : enabled ? "enabled" : "disabled";
+  return { status, enabled: status === "enabled", hasCredential: Boolean(credential), tools: context7Tools, endpoint };
 }
 
 export async function configureContext7(workspaceId, input) {

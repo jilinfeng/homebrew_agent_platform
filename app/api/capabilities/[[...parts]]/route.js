@@ -1,3 +1,4 @@
+import { adminSession } from "../../../../src/admin/auth.js";
 import { memorySettings, updateMemorySettings } from "../../../../src/capabilities/memory-settings.js";
 import { RequestError, uuid } from "../../../../src/workbench/request.js";
 import { json, requestJson, workbenchHandler } from "../../../../src/workbench/http.js";
@@ -17,7 +18,10 @@ export const GET = workbenchHandler(async (request, workspaceId, { parts = [] })
   const [resource, id, action] = parts;
   if (parts.length === 1 && resource === "memory-settings") return json(await memorySettings(workspaceId));
   if (parts.length === 1 && resource === "memory") return json(await listMemories(workspaceId, new URL(request.url).searchParams.get("projectId")));
-  if (parts.length === 1 && resource === "context7") return json(await context7Settings(workspaceId));
+  if (parts.length === 1 && resource === "context7") {
+    const [connection, admin] = await Promise.all([context7Settings(workspaceId), adminSession(request.headers)]);
+    return json({ ...connection, manageUrl: admin ? `/admin/configuration?workspace=${workspaceId}&tab=mcp` : null });
+  }
   if (parts.length === 3 && resource === "skills" && uuid.test(id) && action === "attachment") {
     const path = new URL(request.url).searchParams.get("path");
     const data = await skillAttachment(workspaceId, id, path);

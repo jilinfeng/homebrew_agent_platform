@@ -1,12 +1,12 @@
 # P3 工作区能力
 
-Agent工作台在「专家与技能」中提供技能、连接器和记忆三个入口。聊天可选择技能版本，定时任务可固定一个版本。用户仍使用现有账号访问自己的工作区。
+Agent工作台在「能力中心」中提供技能、连接器和记忆三个入口。聊天可选择技能版本，定时任务可固定一个版本。用户仍使用现有账号访问自己的工作区。
 
 ## 使用方式
 
 - **技能。** 导入带有 `name` 和 `description` 的 Agent Skills `SKILL.md`，填写版本标识和可选的自动匹配词。重名同版本的再次导入返回冲突，新版本使用独立标识。自动模式先查询已启用技能的最新版本元数据，按技能名或匹配词选中后才读取该版本的正文与附件目录。聊天默认自动匹配。在「＋ → 指定技能」可手选版本，移除输入框中的技能标签即可恢复自动匹配。简报任务也可手选旧版本。设置 `disable-model-invocation: true` 的技能仅参与手选。停用后，自动匹配跳过全部版本，已固定该技能的新运行会显示不可用。
 - **附件。** 版本可附带 `references/`、`assets/` 和 `scripts/` 下的受限路径文件。每个版本最多 16 个附件，总计最多 256,000 字节，单文件最多 64,000 字节。页面以下载方式交付给所属工作区。Agent 通过 `read_skill_attachment` 读当前技能版本的 UTF-8 参考资料和资产，导入的脚本附件只供下载。Worker 将选中的技能交给 Pi `DefaultResourceLoader`，附件读取仍通过工作区授权。 [Agent Skills 规范](https://agentskills.io/specification) · [Pi Skill](https://docs.pi.dev/latest/skills)
-- **连接器。** 管理员在管理端启用 Context7 并给工作区绑定 API Key。工作台「连接器」显示生效状态并提供连接测试。启用后，聊天和简报可通过「查 Next.js 官方文档」或「用 Context7 查询」触发。工作台通过官方 Streamable HTTP 端点连接，仅将 `resolve-library-id` 和 `query-docs` 注册为 `deferred`，由 Agent 使用 `tool_search` 加载。凭据用 Web 和 Worker 共用的 `P3_CREDENTIAL_SECRET` 加密并绑定到工作区。每次调用前复核能力和当前凭据版本。 [配置步骤](gitflow-and-deploy.md#发布-a2-模型与能力配置) · [Context7 MCP](https://github.com/upstash/context7/blob/master/docs/resources/all-clients.mdx)
+- **连接器。** 管理员在管理端启用 Context7 并给工作区绑定 API Key。在「能力中心 → 连接器」打开详情可查看权限、技术信息及示例。启用后可手动测试连接，点击示例会将提问追加到对话草稿。已登录管理端的用户可跳转到当前工作区的连接器配置。启用后，聊天和简报可通过「查 Next.js 官方文档」或「用 Context7 查询」触发。工作台通过官方 Streamable HTTP 端点连接，仅将 `resolve-library-id` 和 `query-docs` 注册为 `deferred`，由 Agent 使用 `tool_search` 加载。凭据用 Web 和 Worker 共用的 `P3_CREDENTIAL_SECRET` 加密并绑定到工作区。每次调用前复核能力和当前凭据版本。 [配置步骤](gitflow-and-deploy.md#发布-a2-模型与能力配置) · [Context7 MCP](https://github.com/upstash/context7/blob/master/docs/resources/all-clients.mdx)
 - **记忆。** 可按个人和项目管理 Markdown 记忆。在记忆页授权模型后，聊天与模型定时任务可按范围召回最多 6 条。临时会话不使用记忆，Agent 修改记忆须经人工审批。详见 [W6 使用和升级说明](w6-memory.md)。
 - **脚本。** Linux 沙箱就绪后，定时任务可选择「文本统计脚本」和工作区文本文件。手动、一次性和 Cron 调度共用 P2 队列和运行历史。脚本出具行数、字符数和字节数的 Markdown 结果。运行历史展示退出码，并提供可预览、下载和复制链接的产物卡片。只登记了随项目构建的 `text-summary`。
 

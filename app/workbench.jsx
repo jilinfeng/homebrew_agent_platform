@@ -835,6 +835,26 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
     setNotice(null);
   }
 
+  function useConnector(prompt) {
+    // Automation transcripts have no composer. Keep the project and any unsent draft.
+    const fresh = Boolean(current?.automationRunId);
+    const key = fresh ? "new/" + (project?.id ?? "") : draftKey;
+    const existing = drafts.get(key)?.text;
+    const text = existing ? existing + "\n\n" + prompt : prompt;
+    if (text.length > 12000) {
+      setNotice("draftFull");
+      return;
+    }
+    if (fresh) startNew(project);
+    else setCapabilitiesOpen(false);
+    setNotice(null);
+    setDrafts((previous) => new Map(previous).set(key, { ...previous.get(key), text }));
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(text.length, text.length);
+    });
+  }
+
   function showProjects(session = null) {
     clearNotificationLink();
     setAutomationOpen(false);
@@ -966,7 +986,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
         {notificationsOpen ? <Notifications api={api} locale={locale} /> : projectsOpen ? <Projects key={workspaceId} api={api} locale={locale} directory={projectDirectory}
             currentChat={current} projectId={current?.projectId ?? newProject?.id}
             onChat={selectChat} onArtifact={showArtifact} onNew={startNew} reviewSession={reviewSession} />
-          : capabilitiesOpen ? <Capabilities projects={projectDirectory.items} api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
+          : capabilitiesOpen ? <Capabilities onUse={sending || (activeId && !current) ? null : useConnector} projects={projectDirectory.items} api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
           <AutomationPanel api={api} locale={locale} models={models}
             key={automationHighlight ?? "history"} highlight={automationHighlight} onShowAll={clearNotificationLink}
             onPreviewArtifact={showArtifact} onOpenRun={selectChat} capabilities={capabilities}

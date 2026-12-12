@@ -306,10 +306,8 @@ input[type="file"]:disabled::file-selector-button { opacity: .65; cursor: defaul
 }
 
 .capability-subheading { margin-top: 16px; }
-.capability-subheading h2, .capability-connection h2 { margin: 0; font-size: 16px; }
-.capability-subheading p, .capability-connection p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
-.capability-connection { margin-top: 16px; }
-.capability-connection h2 { margin-bottom: 5px; }
+.capability-subheading h2 { margin: 0; font-size: 16px; }
+.capability-subheading p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
 .capability-attachments { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 8px; overflow-wrap: anywhere; }
 .capability-attachments code { background: var(--soft-green); padding: 3px 7px; border-radius: 5px; font-size: 12px; }
 .automation-form .capability-checkbox { display: flex; align-items: center; gap: 8px; }

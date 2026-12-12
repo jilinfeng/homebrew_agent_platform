@@ -10,7 +10,7 @@ async function verifyMemoryControls() {
     await evaluate(`${temp}.click()`);
     await wait(() => evaluate(`${temp}.getAttribute("aria-pressed") === "true"`), "enable temporary conversation");
     await evaluate(`Array.from(document.querySelectorAll(".feature-link"))
-      .find(b => /专家与技能|Experts & skills/i.test(b.textContent)).click()`);
+      .find(b => /能力中心|Capability Center/i.test(b.textContent)).click()`);
     await wait(() => evaluate('!!document.querySelector("#capability-title")'), "open capabilities");
     await evaluate('document.querySelector(".automation-tabs button:last-child").click()');
     await wait(() => evaluate('document.querySelectorAll(".memory-settings input").length >= 4'), "model consent choices");
