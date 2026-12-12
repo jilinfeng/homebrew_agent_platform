@@ -349,8 +349,8 @@ function ThinkingPanel({ run, active, copy }) {
   }, [run.thinking, live, open]);
 
   return (
-    <div className="thinking-panel">
-      <button type="button" className="thinking-toggle" aria-expanded={open} aria-controls={id}
+    <div className="turn-detail">
+      <button type="button" className="turn-detail-toggle" aria-expanded={open} aria-controls={id}
         onClick={() => {
           if (!live && !open) content.current.scrollTop = 0;
           setChoice({ live, open: !open });
@@ -359,7 +359,7 @@ function ThinkingPanel({ run, active, copy }) {
         {live ? copy.thinkingNow : copy.thinking}
         <ChevronRight size={14} aria-hidden="true" />
       </button>
-      <div id={id} className="thinking-body" ref={content} hidden={!open} tabIndex={open ? 0 : undefined} onScroll={(event) => {
+      <div id={id} className="turn-detail-body thinking-body" ref={content} hidden={!open} tabIndex={open ? 0 : undefined} onScroll={(event) => {
         const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
         follow.current = scrollHeight - scrollTop - clientHeight < 24;
       }}>{run.thinking}</div>
@@ -860,11 +860,12 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
                       {run.inputs?.map(({ id, name, sha256 }) => <button key={id} type="button" className="artifact-chip"
                         title={sha256} onClick={() => showArtifact(id)}><span>{name}</span></button>)}
                     </div>}
-                    {(run.answer || run.thinking || run.usage || run.artifacts?.length > 0 || activeStatuses.includes(run.status)) && (
+                    {(run.answer || run.thinking || run.approvalRecords?.length > 0 || run.usage || run.artifacts?.length > 0 || activeStatuses.includes(run.status)) && (
                       <div className="assistant-turn">
                         <span className="assistant-mark"><Sparkles size={16} strokeWidth={1.8} /></span>
                         <div className="assistant-content">
                           {run.thinking && <ThinkingPanel run={run} active={activeStatuses.includes(run.status)} copy={copy} />}
+                          {run.approvalRecords?.length > 0 && <ToolApprovalHistory records={run.approvalRecords} locale={locale} />}
                           {run.answer && <div className="assistant-answer"><ReactMarkdown remarkPlugins={[remarkGfm]}
                             components={project ? { ...markdownComponents, a: ({ href, children }) => {
                               const file = workFileLink(href, run.workDir);
@@ -878,7 +879,6 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
                         </div>
                       </div>
                     )}
-                    <ToolApprovalHistory records={run.approvalRecords ?? []} locale={locale} />
                     {!run.approval && run.approvalState === "resuming" &&
                       <p className="chat-notice" role="status">{runCopy.resuming}</p>}
                     {run.approval && activeStatuses.includes(run.status) && <div id={`approval-${run.approval.id}`} tabIndex={-1}>

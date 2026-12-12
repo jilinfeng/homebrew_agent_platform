@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { memo, useId, useState } from "react";
+import { ChevronRight } from "lucide-react";
 
 function approvalAction(tool, zh) {
   const labels = {
@@ -13,9 +14,12 @@ function approvalAction(tool, zh) {
   return labels[tool] ?? tool;
 }
 
-export function ToolApprovalHistory({ records, locale }) {
+export const ToolApprovalHistory = memo(function ToolApprovalHistory({ records, locale }) {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
   const zh = locale === "zh-CN";
   const labels = {
+    autoApproved: zh ? "已自动批准" : "Automatically approved",
     executed: zh ? "已执行" : "Executed",
     rejected: zh ? "已拒绝" : "Rejected",
     expired: zh ? "已过期" : "Expired",
@@ -25,20 +29,26 @@ export function ToolApprovalHistory({ records, locale }) {
     failed: zh ? "执行失败" : "Failed",
     disabled: zh ? "工具已停用" : "Tool disabled",
   };
-  const automatic = records.filter(({ outcome }) => outcome === "autoApproved");
-  return <>
-    {records.filter(({ outcome }) => outcome !== "autoApproved").map(({ id, outcome, tool, target }) => (
-      <details key={id} className="tool-approval tool-approval-history">
-        <summary>{approvalAction(tool, zh)} · {labels[outcome] ?? outcome}</summary>
-        {target && <pre>{target}</pre>}
-      </details>
-    ))}
-    {automatic.length > 0 && <details className="tool-approval tool-approval-history">
-      <summary>{zh ? `已自动批准 ${automatic.length} 项操作` : `Automatically approved (${automatic.length})`}</summary>
-      <ul>{automatic.map(({ id, tool, target }) => <li key={id}>{approvalAction(tool, zh)} {target && <code>{target}</code>}</li>)}</ul>
-    </details>}
-  </>;
-}
+  const counts = new Map();
+  for (const { outcome } of records) counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
+  return <div className="turn-detail tool-approval-history">
+    <button type="button" className="turn-detail-toggle" aria-expanded={open} aria-controls={listId}
+      onClick={() => setOpen(!open)}>
+      <span>{zh ? "审批记录" : "Approval history"}{Array.from(counts, ([outcome, count]) => (
+        <span key={outcome}> · {labels[outcome] ?? outcome} {zh ? `${count} 项` : `(${count})`}</span>
+      ))}</span>
+      <ChevronRight size={14} aria-hidden="true" />
+    </button>
+    <ol className="turn-detail-body" id={listId} hidden={!open} tabIndex={open ? 0 : undefined}>
+      {open && records.map(({ id, outcome, tool, target }) => (
+        <li key={id}>
+          {approvalAction(tool, zh)} · {labels[outcome] ?? outcome}
+          {target && <code>{target}</code>}
+        </li>
+      ))}
+    </ol>
+  </div>;
+});
 
 export function ToolApproval({ approval, decision, locale, workspaceName, decide }) {
   const [submitted, setSubmitted] = useState(false);

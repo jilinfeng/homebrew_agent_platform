@@ -122,8 +122,12 @@ export async function testChatSandbox({ http, json, chat, chatRun, eventually, o
     const quotaCheck = new pg.Client();
     await quotaCheck.connect();
     try {
-      await eventually(() => quotaCheck.query("SELECT FROM p1_events WHERE run_id=$1 AND payload->>'sandboxState'='queued'",
-        [sameTenant.runId]).then(({ rowCount }) => rowCount), Boolean);
+      const { rows: [admission] } = await quotaCheck.query(`
+        SELECT waiting.status, waiting.resource_active,
+          held.resource_active AS held_active
+        FROM p1_runs waiting CROSS JOIN p1_runs held
+        WHERE waiting.id=$1 AND held.id=$2`, [sameTenant.runId, held.runId]);
+      assert.deepEqual(admission, { status: "queued", resource_active: false, held_active: true });
       assert.equal(await liveSandbox(sameTenant), false);
     } finally {
       await quotaCheck.end();
