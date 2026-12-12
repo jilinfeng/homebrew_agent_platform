@@ -12,7 +12,7 @@ import { stageChatFile, stagedChatFile } from "../workbench/artifacts/chat-stagi
 import { listFiles, saveWorkspaceFile, workspaceFileSnapshot } from "../workbench/workspaces/files.js";
 import { waitForSandbox } from "./sandbox-readiness.js";
 
-const protocol = 5;
+const protocol = 6;
 const maxMessage = 2 * 1024 * 1024;
 const name = Type.String({ minLength: 1, maxLength: 120 });
 const path = Type.String({ minLength: 1, maxLength: 512 });
@@ -87,7 +87,7 @@ export async function cleanupChatSandbox({ id, workspace_id: workspace }) {
   }
 }
 
-export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, imported = new Map(), review = {}, timeLeft }) {
+export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, memory, imported = new Map(), review = {}, timeLeft }) {
   const workspace = run.workspace_id;
   let ready = false;
   let unusable = false;
@@ -128,11 +128,12 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
       await delay(200, undefined, { signal });
     }
     try {
+      await memory?.guard?.();
       const work = await prepareWork?.();
       const operation = run.approval || run.approval_resume ? "resume" : "start";
       const launch = async (storageBytes = null) => {
         const { concurrency, cpuMillis, memoryMiB, pids } = run.limits;
-        const scope = { workspace, session: run.session_id,
+        const scope = { workspace, memories: memory?.files, session: run.session_id,
           project: run.project_id, git: work?.git, storageBytes,
           limits: { concurrency, cpuMillis, memoryMiB, pids, durationMs: Math.floor(timeLeft()) } };
         return (await exchange(run.id, operation, scope, signal)).status;
@@ -216,7 +217,7 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
   }
 
   return [
-    tool("read", "Read UTF-8 text from a relative workspace path, /tmp or /output.", { name: path },
+    tool("read", "Read UTF-8 text from a relative workspace path, /tmp, /output or read-only /memory when mounted.", { name: path },
       async (args) => (await action("read", args)).content),
     tool("write", "Write UTF-8 text in /work, /tmp or /output. Project working files in /work persist across turns.",
       { name: path, content }, async (args) => { await action("write", { ...args, expected: review.expected }); return args.name; }),

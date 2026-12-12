@@ -95,7 +95,39 @@ function Connection({ connection, copy, busy, mutate, api }) {
   </div>;
 }
 
-function Memory({ memories, copy, busy, mutate, refresh, projects, project, selectProject }) {
+function MemorySettings({ api, project, locale, busy, mutate }) {
+  const [settings, setSettings] = useState(null);
+  const zh = locale === "zh-CN";
+  const path = endpoint + "/memory-settings";
+  useEffect(() => {
+    const controller = new AbortController();
+    api(path, { signal: controller.signal }).then(setSettings, () => {
+      if (!controller.signal.aborted) setSettings(false);
+    });
+    return () => controller.abort();
+  }, [api]);
+  if (settings === false) return <p role="alert">{zh ? "记忆设置加载失败，请重新打开此页。" : "Reopen this page to retry loading memory settings."}</p>;
+  if (!settings) return null;
+  const update = (patch) => mutate(async () => {
+    const result = await api(path, { method: "PATCH", data: { ...settings, ...patch } });
+    setSettings(result);
+  });
+  const toggle = (values, key) => values.includes(key) ? values.filter((i) => i !== key) : [...values, key];
+  return <div className="memory-settings">
+    <label><input type="checkbox" checked={settings.enabled} disabled={busy}
+      onChange={() => update({ enabled: !settings.enabled })} />{zh ? "使用记忆" : "Use memories"}</label>
+    {project && <label><input type="checkbox" checked={!settings.excluded.includes(project)}
+      disabled={busy || !settings.enabled} onChange={() => update({ excluded: toggle(settings.excluded, project) })} />
+      {zh ? "在此项目使用" : "Use in this project"}</label>}
+    <span>{zh ? "允许接收记忆的模型（所有项目）" : "Allow memory access across projects"}</span>
+    {Object.entries(settings.destinations).map(([model, { origin, id }]) => <label key={model} title={id}>
+      <input type="checkbox" disabled={busy || !settings.enabled} checked={settings.models.includes(model)}
+        onChange={() => update({ models: toggle(settings.models, model) })} />{model} · {origin}</label>)}
+    {!settings.models.length && <small>{zh ? "请勾选模型以启用会话和定时任务召回。" : "Select a model to enable recall for chats and scheduled tasks."}</small>}
+  </div>;
+}
+
+function Memory({ api, locale, memories, copy, busy, mutate, refresh, projects, project, selectProject }) {
   const [draft, setDraft] = useState(null);
   const [query, setQuery] = useState("");
   const [preview, setPreview] = useState(false);
@@ -124,6 +156,7 @@ function Memory({ memories, copy, busy, mutate, refresh, projects, project, sele
         options={[{ value: "", label: copy.personal }, ...projects.map(({ id, name }) => ({ value: id, label: name }))]} />
       <label>{copy.search}<input type="search" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
     </div>
+    <MemorySettings api={api} project={project} locale={locale} busy={busy} mutate={mutate} />
     {draft && <form key={draft.id || "new"} className="automation-form" onSubmit={submit}>
       <WorkbenchPickerField label={copy.memoryKind} name="kind" defaultValue={draft.kind || "preference"}
         options={Object.entries(copy.kinds).map(([value, label]) => ({ value, label }))} />
@@ -155,6 +188,9 @@ function Memory({ memories, copy, busy, mutate, refresh, projects, project, sele
           </div>
         </div>
         {memory.summary && <p>{memory.summary}</p>}
+        {!memory.summary && new TextEncoder().encode(memory.content).length > 550 && <small>{locale === "zh-CN"
+          ? "正文较长，建议添加短摘要，方便自动召回。仍可按关键词检索全文。"
+          : "Add a short summary for recall. The full note remains searchable."}</small>}
         <Markdown text={memory.content} />
       </li>
     ))}</ul> : <p className="automation-empty">{query ? copy.noMatches : copy.noMemory}</p>}
@@ -227,7 +263,7 @@ export default function Capabilities({ api, locale, capabilities, reload, projec
         ? <Skills skills={capabilities.skills} copy={copy} busy={busy} mutate={mutate} refresh={refresh} />
         : <p className="automation-empty">{copy.loading}</p>)
         : tab === "connectors" ? (connection && <Connection connection={connection} copy={copy} busy={busy} mutate={mutate} api={api} />)
-        : memories && <Memory projects={projects} project={project} selectProject={(id) => { setMemories(null); setProject(id); }} memories={memories} copy={copy} busy={busy} mutate={mutate} refresh={refresh} />}
+        : memories && <Memory api={api} locale={locale} projects={projects} project={project} selectProject={(id) => { setMemories(null); setProject(id); }} memories={memories} copy={copy} busy={busy} mutate={mutate} refresh={refresh} />}
     </section>
   </div>;
 }
