@@ -78,6 +78,10 @@ for account in a b; do
   printf 'synthetic-model-%s\n' "$account" | node src/database/setup.js import-model-credential "$workspace_id" qwen
 done
 
+# The image submission fixture cancels its run before the Worker starts.
+image_workspace="$(node -e 'console.log(require(process.env.P5_TEST_FIXTURE).a.workspaceId)')"
+printf '%s\n' synthetic-image-credential | node src/database/setup.js import-model-credential "$image_workspace" deepseek
+
 export NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 P1_ARTIFACT_ACCEL=0
 stub_port="$(local_port)"
 if [[ "$P5_CHAT_SANDBOX" = 1 ]]; then

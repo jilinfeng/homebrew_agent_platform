@@ -142,6 +142,9 @@ try {
       if (!applied.has("chat-approval-mode.sql")) {
         await applyMigration(client, "chat-approval-mode.sql", "./migrations/chat-approval-mode.sql");
       }
+      if (!applied.has("chat-images.sql")) {
+        await applyMigration(client, "chat-images.sql", "./migrations/chat-images.sql");
+      }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`
         GRANT USAGE ON SCHEMA pgboss TO workbench_web, workbench_worker;

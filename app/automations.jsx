@@ -65,7 +65,7 @@ function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave, pr
   useEffect(() => {
     if (!script) return;
     const controller = new AbortController();
-    api("/api/workbench/files", { signal: controller.signal }).then((data) => {
+    api("/api/workbench/files?text=1", { signal: controller.signal }).then((data) => {
       if (!controller.signal.aborted) setFiles(data);
     }, () => { if (!controller.signal.aborted) setFiles([]); });
     return () => controller.abort();

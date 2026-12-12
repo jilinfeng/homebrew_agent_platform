@@ -1,3 +1,4 @@
+import { testChatImages } from "./verify-chat-images.mjs";
 import { testOperations } from "./verify-operations.mjs";
 import { evaluate, recordCase } from "./evaluation-report.mjs";
 import { testResources } from "./verify-resources.mjs";
@@ -33,17 +34,17 @@ const sessions = new Map();
 const httpTimeout = process.env.P5_TEST_REAL_SANDBOX === "1" ? 45000 : 15000;
 const settleTimeout = process.env.P5_TEST_REAL_SANDBOX === "1" ? 120000 : 30000;
 
-async function http(path, { account, data, method, expect = 200, headers: extra } = {}) {
+async function http(path, { account, data, body, method, expect = 200, headers: extra } = {}) {
   const headers = { ...extra };
   if (account) headers.cookie = sessions.get(account);
   if (data !== undefined) {
     headers["Content-Type"] = "application/json";
-    headers.origin ??= base.origin;
   }
+  if (data !== undefined || body) headers.origin ??= base.origin;
   const response = await fetch(new URL(path, base), {
-    method: method ?? (data === undefined ? "GET" : "POST"),
+    method: method ?? (data === undefined && !body ? "GET" : "POST"),
     headers,
-    body: data === undefined ? undefined : JSON.stringify(data),
+    body: data === undefined ? body : JSON.stringify(data),
     signal: AbortSignal.timeout(httpTimeout),
   });
   if (![expect].flat().includes(response.status)) {
@@ -303,6 +304,7 @@ try {
 console.log("RLS, connection reuse and composite foreign keys passed with both database roles");
 recordCase("workspaceIsolation", "passed");
 await sandboxQuota();
+await testChatImages({ http, json, ownerA, ownerB, ownerCookie: sessions.get(ownerA.account) });
 
 const queued = await chat(ownerA.account, "queued cancellation");
 await http(`${api}/runs/${queued.runId}/cancel`, { ...ownerB, data: {}, expect: 404 });

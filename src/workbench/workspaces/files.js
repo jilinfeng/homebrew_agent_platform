@@ -7,6 +7,13 @@ import Type from "typebox";
 import { RequestError, uuid } from "../request.js";
 import { database, transaction } from "../../database/client.js";
 
+// Browser uploads use a separate binary limit. Agent tools only consume small text files.
+export const workspaceUploadBytes = 32 * 1024 * 1024;
+function safeName(name) {
+  return typeof name === "string" && name.trim() === name && name.length > 0 && !name.startsWith(".") &&
+    !/[\\/\p{Cc}\p{Cf}]/u.test(name) && Buffer.byteLength(name) <= 255;
+}
+
 export const maxFileBytes = 65536;
 const fileNamePattern = /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,115}\.(?:txt|md|csv|json)$/iu;
 export const validFileName = (name) => typeof name === "string" && fileNamePattern.test(name);
@@ -33,35 +40,54 @@ export async function fileDirectory(workspaceId) {
 }
 
 async function filePath(workspaceId, name) {
-  if (!validFileName(name)) throw new InvalidFile("fileForbidden");
+  if (!safeName(name)) throw new InvalidFile("fileForbidden");
   return join(await fileDirectory(workspaceId), name);
 }
 
-export async function listFiles(workspaceId) {
+export async function listFiles(workspaceId, { uploads = false } = {}) {
   const entries = await readdir(/* turbopackIgnore: true */ await fileDirectory(workspaceId), { withFileTypes: true });
-  return entries.filter((entry) => entry.isFile() && validFileName(entry.name)).map(({ name }) => name).sort();
+  const names = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !safeName(entry.name)) continue;
+    if (!uploads && (!validFileName(entry.name) || (await lstat(join(entry.parentPath, entry.name))).size > maxFileBytes)) continue;
+    names.push(entry.name);
+  }
+  return names.sort();
 }
 
 const revision = (stat) => stat ? [stat.dev, stat.ino, stat.ctimeNs, stat.size].join(":") : null;
 
-export async function workspaceFileSnapshot(workspaceId, name) {
+async function snapshot(workspaceId, name, limit) {
   const path = await filePath(workspaceId, name);
   // NONBLOCK prevents a malicious FIFO from blocking the worker. NOFOLLOW rejects a symlink at open time.
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await handle.stat({ bigint: true });
-    if (!stat.isFile() || stat.nlink !== 1n || stat.size > maxFileBytes) throw new InvalidFile("fileForbidden");
-    const bytes = Buffer.alloc(maxFileBytes + 1);
-    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-    if (bytesRead > maxFileBytes) throw new InvalidFile("fileTooLarge");
-    try {
-      return { content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, bytesRead)),
-        version: revision(stat) };
-    } catch {
-      throw new InvalidFile("fileForbidden");
+    if (!stat.isFile() || stat.nlink !== 1n || stat.size > limit) throw new InvalidFile("fileForbidden");
+    const bytes = Buffer.alloc(Number(stat.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new InvalidFile("fileForbidden");
+      offset += bytesRead;
     }
+    return { bytes, version: revision(stat) };
   } finally {
     await handle.close();
+  }
+}
+
+export async function downloadWorkspaceFile(workspaceId, name) {
+  return (await snapshot(workspaceId, name, workspaceUploadBytes)).bytes;
+}
+
+export async function workspaceFileSnapshot(workspaceId, name) {
+  if (!validFileName(name)) throw new InvalidFile("fileForbidden");
+  const { bytes, version } = await snapshot(workspaceId, name, maxFileBytes);
+  try {
+    return { content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes), version };
+  } catch {
+    throw new InvalidFile("fileForbidden");
   }
 }
 
@@ -70,7 +96,12 @@ export async function readWorkspaceFile(workspaceId, name) {
 }
 
 export async function writeWorkspaceFile(workspaceId, name, content, expectedVersion, limit = null) {
-  if (typeof content !== "string" || Buffer.byteLength(content) > maxFileBytes) throw new InvalidFile("fileTooLarge");
+  if (Buffer.isBuffer(content)) {
+    if (content.length > workspaceUploadBytes) throw new InvalidFile("fileTooLarge");
+  } else {
+    if (!validFileName(name)) throw new InvalidFile("fileForbidden");
+    if (typeof content !== "string" || Buffer.byteLength(content) > maxFileBytes) throw new InvalidFile("fileTooLarge");
+  }
   const path = await filePath(workspaceId, name);
   const existing = await lstat(path, { bigint: true }).catch((error) => {
     if (error.code !== "ENOENT") throw error;
@@ -94,7 +125,7 @@ export async function writeWorkspaceFile(workspaceId, name, content, expectedVer
 }
 
 export async function saveWorkspaceFile(workspaceId, name, content, { expectedVersion, client = database(), authorize } = {}) {
-  if (!validFileName(name)) throw new InvalidFile("fileForbidden");
+  if (!safeName(name)) throw new InvalidFile("fileForbidden");
   return transaction(client, async (connection) => {
     await connection.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 5159))", [`${workspaceId}/${name}`]);
     await authorize?.(connection);
