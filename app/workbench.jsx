@@ -4,16 +4,19 @@ import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  ArrowDownRight, ArrowUp, Bell, Brain, CalendarDays, ChevronRight, FolderOpen, FolderTree, House, Languages, LibraryBig, ListTodo, LogOut,
+  ArrowDownRight, ArrowUp, Bell, Brain, CalendarDays, ChevronRight, FolderOpen, House, Languages, LibraryBig, ListTodo, LogOut,
   Mail, Menu, MessageCircle, PanelRightOpen, Plus, Search, ShieldCheck, Sparkles, Square, X,
 } from "lucide-react";
 import { brandName, defaultLocale, isLocale, translations } from "./i18n.js";
 import AutomationPanel from "./automations.jsx";
 import Capabilities, { skillOptions } from "./capabilities.jsx";
+import ComposerLocation from "./composer-location.jsx";
 import WorkbenchPicker from "./workbench-picker.jsx";
 import { capabilityCopy } from "./capability-copy.js";
 import { automationCopy } from "./automation-copy.js";
 import { clientUUID } from "./client-uuid.js";
+import { ChatImages, ImagePreview } from "./chat-images.jsx";
+import { chatImageTypes, imageFileName, maxChatImageBytes, maxChatImages, maxChatImageTotalBytes } from "../src/workbench/chat/image-limits.js";
 import { ToolApproval, ToolApprovalHistory } from "./tool-approval.jsx";
 import { ArtifactCards } from "./artifacts.jsx";
 import { AddArtifact, AttachedArtifacts, executionCopy, ProjectFilesDrawer } from "./project-files-drawer.jsx";
@@ -138,14 +141,43 @@ function SearchDialog({ onClose, onSelect, locale, copy, api }) {
 
 function Composer({ draft, inputRef, generating, busy, model, models, modelReady, onModel, thinkingLevel, onThinkingLevel,
   approvalMode, onApprovalMode, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy,
-  projectSelection, chatProject, projectsCopy, onOpenProject, directoryControl, artifactControls }) {
+  locationControl, artifactControls,
+  images, onImages, onRemoveImage, imageModelReady, visionModel, hasHistoricalImages }) {
+  const imagePicker = useRef(null);
+  const options = skillOptions(skills, skillCopy);
+  const skillPicker = options.length > 1 ? {
+    label: skillCopy.chooseSkill, options, value: skillVersionId, onChange: onSkill,
+  } : null;
+  const selectedSkill = skillVersionId && options.find((item) => item.value === skillVersionId);
+  const needsVisionModel = images.length > 0 && !imageModelReady;
+  const historicalImageNotice = !imageModelReady && modelReady && hasHistoricalImages;
   return (
     <form className="composer" onSubmit={onSend}>
-      {artifactControls && <AttachedArtifacts {...artifactControls} />}
+      <input ref={imagePicker} type="file" accept={chatImageTypes.join(",")} multiple hidden aria-label={copy.uploadImages}
+        onChange={(event) => {
+          onImages(Array.from(event.currentTarget.files));
+          event.currentTarget.value = "";
+        }} />
+      <ChatImages images={images} copy={copy} onRemove={onRemoveImage} disabled={busy} />
+      {selectedSkill && <div className="attached-artifacts">
+        <button type="button" className="artifact-chip" aria-label={skillCopy.automatic} title={skillCopy.automatic}
+          onClick={() => onSkill("")} disabled={busy}>
+          <Sparkles size={14} /><span>{selectedSkill.label}</span><X size={13} />
+        </button>
+      </div>}
+      <AttachedArtifacts {...artifactControls} />
       <textarea
         ref={inputRef} aria-label={copy.promptLabel} maxLength={12000} rows={2} value={draft}
         placeholder={copy.promptPlaceholder}
-        onChange={(event) => onDraft(event.target.value)}
+        readOnly={busy && !generating} onChange={(event) => onDraft(event.target.value)}
+        onPaste={(event) => {
+          const files = Array.from(event.clipboardData?.items ?? [])
+            .filter(({ kind, type }) => kind === "file" && type.startsWith("image/"))
+            .map((item) => item.getAsFile()).filter(Boolean);
+          if (!files.length) return;
+          event.preventDefault();
+          if (!busy) onImages(files);
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
@@ -153,36 +185,32 @@ function Composer({ draft, inputRef, generating, busy, model, models, modelReady
           }
         }}
       />
+      {(needsVisionModel || historicalImageNotice) && <div className="image-model-notice" role="status">
+        <span>{needsVisionModel ? (visionModel ? copy.errors.imageModelRequired : copy.noImageModel)
+          : copy.historicalImageModel}</span>
+        {visionModel && <button type="button" onClick={() => onModel(visionModel[0])} disabled={busy}>
+          {copy.switchToImageModel(visionModel[1])}
+        </button>}
+      </div>}
       <div className="composer-tools">
         <div className="composer-context">
-          {artifactControls && <AddArtifact compact {...artifactControls} />}
-          {projectSelection && <WorkbenchPicker label={projectsCopy.choose} value={projectSelection.selected?.id ?? ""}
-            icon={<FolderOpen size={14} aria-hidden="true" />} disabled={busy || !projectSelection.items.length}
-            onChange={projectSelection.choose} options={[
-              { value: "", label: projectSelection.loading && !projectSelection.items.length ? projectsCopy.loading : projectsCopy.noProject },
-              ...projectSelection.items.map(({ id, name }) => ({ value: id, label: name })),
-            ]} />}
-          {projectSelection?.error && <button type="button" className="composer-project" onClick={projectSelection.retry}>{projectsCopy.retry}</button>}
-          {chatProject && <button type="button" className="composer-project" aria-label={`${projectsCopy.title} · ${chatProject.name}`}
-            title={chatProject.name} onClick={onOpenProject}><FolderOpen size={15} /><span>{chatProject.name}</span><ChevronRight size={14} /></button>}
-          {directoryControl}
+          <AddArtifact compact {...artifactControls} skillPicker={skillPicker} onImages={() => imagePicker.current.click()} />
+          {locationControl}
         </div>
         <div className="composer-actions">
-          {skills.some(({ enabled }) => enabled) && <WorkbenchPicker label={skillCopy.selectSkill} value={skillVersionId}
-            triggerText={skillVersionId ? undefined : skillCopy.automaticShort}
-            icon={<Sparkles size={14} aria-hidden="true" />} options={skillOptions(skills, skillCopy)} onChange={onSkill} disabled={busy} />}
-          <WorkbenchPicker label={copy.model} value={model} icon={<i className="composer-model-indicator" aria-hidden="true" />}
-            options={models.length ? models.map(([id, name, configured]) => ({ value: id, label: name,
-              detail: configured ? undefined : copy.modelNotConfigured, disabled: !configured })) :
+          <WorkbenchPicker allowReselect label={copy.model} value={model} icon={<i className="composer-model-indicator" aria-hidden="true" />}
+            options={models.length ? models.map(([id, name, configured, imageInput]) => ({ value: id, label: name,
+              detail: !configured ? copy.modelNotConfigured : imageInput ? copy.imageModel : images.length ? copy.textModel : undefined,
+              disabled: !configured })) :
               [{ value: model, label: copy.modelNotConfigured, disabled: true }]} onChange={onModel} disabled={busy} />
-          <WorkbenchPicker label={copy.thinkingLevel} value={thinkingLevel} icon={<Brain size={14} aria-hidden="true" />}
+          <WorkbenchPicker compactLabel label={copy.thinkingLevel} value={thinkingLevel} icon={<Brain size={14} aria-hidden="true" />}
             options={thinkingLevels[model].map((level) => ({ value: level, label: copy.thinkingLevels[level] }))}
             onChange={onThinkingLevel} disabled={busy} />
           <WorkbenchPicker label={copy.approvalMode} value={approvalMode} icon={<ShieldCheck size={14} aria-hidden="true" />}
             options={approvalModes.map((mode) => ({ value: mode, label: copy.approvalModes[mode], detail: copy.approvalModeDescription[mode] }))}
             onChange={onApprovalMode} disabled={busy} accented={approvalMode === "auto"} />
           {generating ? <button className="send-button stop-button" type="button" aria-label={copy.stop} title={copy.stop} onClick={onStop}><Square size={15} fill="currentColor" /></button>
-            : <button className="send-button" type="submit" aria-label={copy.send} title={modelReady ? copy.send : copy.modelNotConfigured} disabled={busy || !draft.trim() || !modelReady}><ArrowUp size={19} strokeWidth={2} /></button>}
+            : <button className="send-button" type="submit" aria-label={copy.send} title={modelReady ? copy.send : copy.modelNotConfigured} disabled={busy || (!draft.trim() && !images.length) || !modelReady || needsVisionModel}><ArrowUp size={19} strokeWidth={2} /></button>}
         </div>
       </div>
     </form>
@@ -205,7 +233,10 @@ function statusLabel(copy, error) {
   return Object.hasOwn(copy.errors, error) ? copy.errors[error] : copy.errors.sendFailed;
 }
 
-function FilesDialog({ copy, onClose, api }) {
+const workspaceFileUrl = (name) => "/api/workbench/files?name=" + encodeURIComponent(name);
+
+function FilesDialog({ copy, onClose, api, onUse, disabled }) {
+  const [preview, setPreview] = useState(null);
   const dialog = useRef(null);
   const [files, setFiles] = useState([]);
   const [notice, setNotice] = useState(null);
@@ -225,17 +256,15 @@ function FilesDialog({ copy, onClose, api }) {
     event.target.value = "";
     if (!file) return;
     setNotice(null);
-    if (file.size > 65536) {
-      setNotice("fileTooLarge");
-      return;
-    }
     if (files.includes(file.name) && !window.confirm(copy.replaceFile)) return;
     setUploading(true);
     try {
-      await api("/api/workbench/files", { data: { name: file.name, content: await file.text() } });
+      await api(workspaceFileUrl(file.name), {
+        method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+      });
       setFiles(await api("/api/workbench/files"));
     } catch (error) {
-      setNotice(error.message);
+      setNotice(["http413", "tooLarge"].includes(error.message) ? "uploadTooLarge" : error.message);
     } finally {
       setUploading(false);
     }
@@ -250,12 +279,17 @@ function FilesDialog({ copy, onClose, api }) {
         </div>
         <div className="dialog-results">
           <label className="file-picker">{copy.uploadFile}
-            <input aria-label={copy.uploadFile} type="file" accept=".txt,.md,.csv,.json" onChange={upload} disabled={uploading} />
+            <input aria-label={copy.uploadFile} type="file" onChange={upload} disabled={uploading} />
           </label>
-          <p className="dialog-empty">{copy.fileLimit}</p>
           {files.length ? <ul className="file-list">{files.map((name) => (
-            <li key={name}><a href={`/api/workbench/files?name=${encodeURIComponent(name)}`} download>{name}</a></li>
+            <li key={name}>
+              <a href={workspaceFileUrl(name)} download>{name}</a>
+              {imageFileName(name) && <button type="button" className="artifact-action"
+                aria-label={copy.previewImage(name)} onClick={() => setPreview(name)}>{copy.previewFile}</button>}
+            </li>
           ))}</ul> : <p className="dialog-empty">{copy.noFiles}</p>}
+          {preview && <ImagePreview images={[{ name: preview, url: workspaceFileUrl(preview) }]} copy={copy}
+            disabled={disabled} onClose={() => setPreview(null)} onUse={onUse && ((file) => { onClose(); onUse(file); })} />}
           {notice && <p role="status" className="chat-notice">{statusLabel(copy, notice)}</p>}
         </div>
       </div>
@@ -441,11 +475,11 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
     const query = new URLSearchParams(location.search);
     return query.has("notice") ? null : query.get("chat");
   });
-  const [modelChoice, setModel] = useState(null);
   const [thinkingByModel, setThinkingByModel] = useState(defaultThinkingLevels);
   const [approvalChoice, setApprovalChoice] = useState(null);
   const approvalMode = approvalChoice ?? current?.runs.at(-1)?.approvalMode ?? defaultApprovalMode;
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState(new Map());
+  const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -462,11 +496,10 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
   const projectDirectory = useProjectDirectory(api, chatSandbox ? workspaceId : null);
   const [capabilities, setCapabilities] = useState(null);
   const catalog = capabilities?.modelOptions;
-  const models = (catalog?.models ?? []).map(({ id, configured }) => [id, modelLabels.find(([key]) => key === id)?.[1] ?? id, configured]);
+  const models = (catalog?.models ?? []).map(({ id, configured, imageInput }) =>
+    [id, modelLabels.find(([key]) => key === id)?.[1] ?? id, configured, imageInput]);
   const defaultModel = catalog?.models.find(({ id, configured }) => id === catalog.defaultModel && configured)?.id ??
     catalog?.models.find(({ configured }) => configured)?.id ?? catalog?.defaultModel ?? "qwen";
-  const model = models.some(([id, , configured]) => id === modelChoice && configured) ? modelChoice : defaultModel;
-  const modelReady = models.some(([id, , configured]) => id === model && configured);
   const [skillVersionId, setSkillVersionId] = useState("");
   const [drawer, setDrawer] = useState(() => {
     const id = new URLSearchParams(location.search).get("artifact");
@@ -474,6 +507,27 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
   });
   const [workDir, setWorkDir] = useState(null);
   const [inputArtifacts, setInputArtifacts] = useState([]);
+  // File objects stay in this signed-in workspace, never in browser storage.
+  const draftKey = activeId ?? ("new/" + (newProject?.id ?? ""));
+  const { text: draft = "", images = [], modelChoice } = drafts.get(draftKey) ?? {};
+  const visionModel = models.find(([, , configured, imageInput]) => configured && imageInput);
+  const manualModel = models.find(([id, , configured]) => id === modelChoice && configured);
+  const previousModel = current?.runs.at(-1)?.model;
+  const preferred = manualModel?.[0] ?? (images.length ? visionModel?.[0] : null) ?? previousModel;
+  const model = models.some(([id, , configured]) => id === preferred && configured) ? preferred : defaultModel;
+  const modelReady = models.some(([id, , configured]) => id === model && configured);
+  const imageModelReady = models.some(([id, , configured, imageInput]) => id === model && configured && imageInput);
+
+  function updateDraft(patch) {
+    setDrafts((previous) => {
+      const next = new Map(previous);
+      const value = { ...next.get(draftKey), ...patch };
+      if (value.text || value.images?.length || value.modelChoice) next.set(draftKey, value);
+      else next.delete(draftKey);
+      return next;
+    });
+  }
+  const setDraft = (text) => updateDraft({ text });
   const [automationInput, setAutomationInput] = useState(null);
   const [notice, setNotice] = useState(null);
   const [revision, setRevision] = useState(0);
@@ -535,7 +589,6 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
           return { ...chat, runs: chat.runs.map((run) => (known.get(run.id)?.seq > run.seq ? known.get(run.id) : run)) };
         });
         const { model: savedModel, thinkingLevel: savedLevel } = chat.runs.at(-1) ?? {};
-        setModel(savedModel ?? null);
         if (thinkingLevels[savedModel]?.includes(savedLevel)) {
           setThinkingByModel((levels) => ({ ...levels, [savedModel]: savedLevel }));
         }
@@ -655,6 +708,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
     setApprovalChoice(null);
     setWorkDir(null);
     setInputArtifacts([]);
+    setDragging(false);
     setDrawer({ open: false, selection: null });
     if (id !== activeId) setCurrent(null);
     setActiveId(id);
@@ -666,27 +720,55 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
 
   function startNew(project = null) {
     selectChat(null);
-    setModel(null);
     setNewProject(project);
-    setDraft("");
     requestAnimationFrame(() => inputRef.current?.focus());
+  }
+
+  function addImages(files) {
+    if (!files.length || busy) return;
+    const totalBytes = [...images.map(({ file }) => file), ...files].reduce((sum, file) => sum + file.size, 0);
+    if (files.some(({ size, type, name }) => !size ||
+        !(chatImageTypes.includes(type) || ((!type || type === "application/octet-stream") && imageFileName(name))))) {
+      setNotice("invalidChatImage");
+    } else if (images.length + files.length > maxChatImages) {
+      setNotice("tooManyChatImages");
+    } else if (totalBytes > maxChatImageTotalBytes || files.some(({ size }) => size > maxChatImageBytes)) {
+      setNotice("chatImageTooLarge");
+    } else {
+      updateDraft({ images: [...images, ...files.map((file) => ({ id: clientUUID(), name: file.name, file }))] });
+      requestAnimationFrame(() => inputRef.current?.focus());
+      setNotice(null);
+    }
   }
 
   async function send(event) {
     event.preventDefault();
     const prompt = draft.trim();
-    if (!prompt || sending || activeRun || !modelReady || (activeId && !current)) return;
+    if ((!prompt && !images.length) || sending || activeRun || !modelReady || (activeId && !current)) return;
+    if (images.length && !imageModelReady) {
+      setNotice("imageModelRequired");
+      return;
+    }
     setSending(true);
     setNotice(null);
     const selectionAtSend = selection.current;
     try {
       const id = activeId ?? clientUUID();
       const runId = clientUUID();
-      await api("/api/chat", { data: {
+      const data = {
         id, runId, model, prompt, locale, skillVersionId: skillVersionId || null, thinkingLevel: thinkingByModel[model],
         projectId: !activeId ? newProject?.id : undefined,
         workDir: chosenWorkDir, artifactIds: inputArtifacts.map(({ id }) => id), approvalMode,
-      } });
+      };
+      if (images.length) {
+        const body = new FormData();
+        body.set("message", JSON.stringify(data));
+        for (const { file } of images) body.append("images", file);
+        await api("/api/chat", { method: "POST", body });
+      } else {
+        await api("/api/chat", { data });
+      }
+      updateDraft({ text: "", images: [], modelChoice: null });
       if (selection.current === selectionAtSend) {
         if (!activeId) {
           setActiveId(id);
@@ -694,7 +776,6 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
           setNewProject(null);
         }
         followChat.current = true;
-        setDraft("");
         setInputArtifacts([]);
         if (activeId) {
           const chat = await api(`/api/workbench/chats/${id}`);
@@ -782,7 +863,6 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
     }
   }
 
-  const projectsCopy = projectCopy[locale];
   const alertsCopy = notificationCopy[locale];
   const runCopy = executionCopy[locale];
   const chatProject = chatSandbox && current?.projectId && projectDirectory.items.find(({ id }) => id === current.projectId);
@@ -791,7 +871,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
   const chatScreen = !projectsOpen && !automationOpen && !capabilitiesOpen && !notificationsOpen;
   const busy = sending || Boolean(activeRun) || Boolean(activeId && !current);
   const projectSelection = chatSandbox && !activeId && {
-    ...projectDirectory, selected: newProject,
+    ...projectDirectory,
     choose: (id) => {
       setNewProject(projectDirectory.items.find((item) => item.id === id) ?? null);
       setWorkDir(null);
@@ -799,18 +879,28 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
       if (drawer.open) setDrawer({ open: true, selection: null });
     },
   };
-  const directoryControl = project && <button type="button" className="composer-project" disabled={busy}
-    aria-label={`${runCopy.directory} · ${chosenWorkDir || runCopy.root}`} title={chosenWorkDir || runCopy.root}
-    onClick={() => setDrawer({ open: true, choosing: true, selection: null })}>
-    <FolderTree size={15} /><span>{chosenWorkDir || runCopy.root}</span></button>;
-  const artifactControls = chatSandbox && {
+  const locationControl = (projectSelection || project) && <ComposerLocation locale={locale}
+    project={project} selection={projectSelection} workDir={chosenWorkDir} disabled={busy}
+    onDirectory={() => setDrawer({ open: true, choosing: true, selection: null })}
+    onFiles={() => setFilesOpen(true)} onProject={() => showProjects()} />;
+  const artifactControls = {
     api, locale, project: project?.id, value: inputArtifacts, onChange: setInputArtifacts, disabled: busy,
-    onFiles: () => setFilesOpen(true),
+    allowArtifacts: chatSandbox, onFiles: () => setFilesOpen(true),
   };
+  const canAttach = chatScreen && !current?.automationRunId;
+  const useImage = canAttach ? (file) => {
+    addImages([file]);
+    if (drawer.open) closeArtifact();
+  } : null;
   const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)}
-    projectSelection={projectSelection} chatProject={chatProject} projectsCopy={projectsCopy} onOpenProject={showProjects}
-    busy={busy} model={model} models={models} modelReady={modelReady} onModel={setModel}
-    artifactControls={artifactControls} directoryControl={directoryControl}
+    locationControl={locationControl}
+    busy={busy} model={model} models={models} modelReady={modelReady} onModel={(modelChoice) => updateDraft({ modelChoice })}
+    artifactControls={artifactControls}
+    images={images} onImages={addImages} onRemoveImage={(id) => {
+      updateDraft({ images: images.filter((image) => image.id !== id) });
+      setNotice(null);
+    }} imageModelReady={imageModelReady} visionModel={visionModel}
+    hasHistoricalImages={current?.runs.some((run) => run.images?.length > 0)}
     approvalMode={approvalMode} onApprovalMode={setApprovalChoice}
     thinkingLevel={thinkingByModel[model]} onThinkingLevel={(level) => setThinkingByModel((levels) => ({ ...levels, [model]: level }))}
     onDraft={setDraft} onSend={send} onStop={stop} copy={copy} skills={capabilities?.skills ?? []}
@@ -821,7 +911,25 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
       <Sidebar chats={chats} activeId={chatScreen ? activeId : null} automation={automationOpen} capabilities={capabilitiesOpen} open={navOpen} onClose={() => setNavOpen(false)}
         onNew={() => startNew()} onSearch={() => setSearchOpen(true)} onSelect={selectChat} onAutomation={() => showAutomation()} onCapabilities={showCapabilities} locale={locale} copy={copy}
         projects={projectsOpen} onProjects={chatSandbox ? showProjects : null} notifications={notificationsOpen} onNotifications={showNotifications} />
-      <main className="main-panel">
+      <main className="main-panel"
+        onDragOver={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = canAttach && !busy ? "copy" : "none";
+          setDragging(canAttach);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+        }}
+        onDrop={(event) => {
+          setDragging(false);
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          if (canAttach && !busy) addImages(Array.from(event.dataTransfer.files));
+        }}>
+        {dragging && canAttach && <div className="chat-image-drop" role="status">
+          <strong>{busy ? copy.dropBusy : copy.dropImage}</strong>{!busy && <small>{copy.imageLimits}</small>}
+        </div>}
         <header className="topbar">
           <button type="button" className="icon-button open-nav" aria-label={copy.openNavigation} aria-expanded={navOpen} onClick={() => setNavOpen(true)}><Menu size={21} /></button>
           <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{notificationsOpen ? alertsCopy.title : projectsOpen ? projectCopy[locale].title : automationOpen ? automationCopy[locale].title : capabilitiesOpen ? skillCopy.title : current?.title ?? newProject?.name ?? copy.newTaskTitle}</strong></div>
@@ -854,7 +962,10 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
                 {current.runs.map((run) => (
                   <div className={`chat-turn${run.id === focusRun?.id ? " notification-highlight" : ""}`}
                     id={`run-${run.id}`} tabIndex={run.id === focusRun?.id ? -1 : undefined} key={run.id}>
-                    <div className="user-turn"><p>{run.prompt}</p></div>
+                    <div className="user-turn">
+                      <ChatImages images={run.images} copy={copy} onUse={useImage} disabled={busy} />
+                      {run.prompt && <p>{run.prompt}</p>}
+                    </div>
                     {(run.workDir || run.inputs?.length > 0) && <div className="turn-inputs">
                       {run.workDir && <small>{runCopy.directory} · {run.workDir}</small>}
                       {run.inputs?.map(({ id, name, sha256 }) => <button key={id} type="button" className="artifact-chip"
@@ -924,10 +1035,10 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
         )}
       </main>
       {searchOpen && <SearchDialog api={api} onClose={() => setSearchOpen(false)} onSelect={selectChat} locale={locale} copy={copy} />}
-      {filesOpen && <FilesDialog api={api} copy={copy} onClose={() => setFilesOpen(false)} />}
+      {filesOpen && <FilesDialog api={api} copy={copy} disabled={busy} onUse={useImage} onClose={() => setFilesOpen(false)} />}
       {drawer.open && <ProjectFilesDrawer key={`${activeId ?? "new"}/${project?.id ?? ""}`}
         api={api} locale={locale} project={project} chat={current} runPath={drawer.runPath ?? chosenWorkDir}
-        choosing={chatScreen && drawer.choosing} busy={busy}
+        choosing={chatScreen && drawer.choosing} busy={busy} onUseImage={useImage}
         generation={`${activeRun?.id ?? ""}/${activeRun?.approval?.id ?? ""}/${activeRun?.approvalDecision ?? ""}/${revision}`}
         selection={drawer.selection} setSelection={(value) => setDrawer((state) => ({ ...state, selection: value, choosing: false }))}
         onClose={() => {

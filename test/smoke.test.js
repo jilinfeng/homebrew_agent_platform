@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import sharp from "sharp";
 import { runModelSmoke, runWebSmoke } from "../scripts/smoke.mjs";
 import { loadDeepSeekWebExtension } from "../src/agent-runtime/web/web-access.js";
 import { createWorker, modelProfile } from "../src/agent-runtime/pi-session.js";
@@ -89,6 +90,28 @@ async function startMockModel(t, onRequest = () => {}) {
   t.after(() => new Promise((resolve) => server.close(resolve)));
   return `http://127.0.0.1:${server.address().port}/v1`;
 }
+
+test("the workbench image policy blocks forwarding past images to a text model", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-image-policy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const requests = [];
+  const baseUrl = await startMockModel(t, (request) => requests.push(request));
+  const profile = (model, allowImages) => ({ ...modelProfile(model, {}), baseUrl, apiKey: "fixture", allowImages });
+  const read = await createWorker({ profile: profile("deepseek", true), runDir: join(root, "vision"), smokeContext: false });
+  const first = await read.openSession();
+  const png = await sharp({ create: { width: 20, height: 20, channels: 3, background: "#006600" } }).png().toBuffer();
+  await first.session.prompt("Read the image", { images: [{ type: "image", mimeType: "image/png", data: png.toString("base64") }] });
+  const sessionPath = first.manager.getSessionFile();
+  first.session.dispose();
+
+  const text = await createWorker({ profile: profile("glm", false), runDir: join(root, "text"), smokeContext: false });
+  assert.deepEqual(text.model.input, ["text"]);
+  const next = await text.openSession(sessionPath);
+  await next.session.prompt("Continue in text");
+  next.session.dispose();
+  assert.match(JSON.stringify(requests[0].messages), /data:image\/png;base64,/);
+  assert.doesNotMatch(JSON.stringify(requests[1].messages), /image_url|data:image/);
+});
 
 test("chat thinking selections reach each model, including after reopening the session", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-thinking-test-"));

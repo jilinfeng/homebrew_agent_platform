@@ -1,7 +1,7 @@
 import { decryptCredential, encryptCredential } from "../capabilities/credentials.js";
 import { database } from "../database/client.js";
 import { RequestError, uuid } from "../workbench/request.js";
-import { models } from "./model-options.js";
+import { models, supportsImageInput } from "./model-options.js";
 import { modelProfile } from "./pi-session.js";
 import { requireModel, runtimeConfig } from "../config/runtime.js";
 
@@ -33,7 +33,7 @@ export async function workspaceModel(run, thinkingLevel, config) {
   }
   const authorize = config && (() => check(run.model, selected.revision));
   return {
-    profile: { ...profile, apiKey, authorize }, authorize,
+    profile: { ...profile, apiKey, authorize, allowImages: supportsImageInput(run.model) }, authorize,
     modelCredential: selected.revision,
     searchKey: authorizedSearch ? decryptCredential(modelBinding(run.workspace_id, "deepseek"), search.ciphertext) : undefined,
     webCredential: authorizedSearch ? search.revision : undefined,

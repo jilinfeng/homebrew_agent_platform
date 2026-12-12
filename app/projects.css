@@ -158,8 +158,6 @@
 .project-kinds svg { flex: 0 0 auto; color: var(--accent); }
 .project-kinds small { display: block; color: var(--muted); line-height: 1.4; }
 
-.composer-context { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-
 @media (max-width: 1100px) {
   .project-content { width: calc(100% - 40px); }
   .project-layout { grid-template-columns: minmax(158px, 205px) minmax(0, 1fr); gap: 12px; }

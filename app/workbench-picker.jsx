@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 
-export default function WorkbenchPicker({ label, name, value, defaultValue, options, onChange, disabled, icon, triggerText, accented = false }) {
+export default function WorkbenchPicker({ label, name, value, defaultValue, options, onChange, disabled, icon, compactLabel, allowReselect, accented = false }) {
   const id = useId();
   const trigger = useRef(null);
   const panel = useRef(null);
@@ -23,7 +23,7 @@ export default function WorkbenchPicker({ label, name, value, defaultValue, opti
 
   function choose(option) {
     if (unavailable || option.disabled) return;
-    if (option.value !== selected?.value) {
+    if (allowReselect || option.value !== selected?.value) {
       if (value === undefined) setSelection(option.value);
       onChange?.(option.value);
     }
@@ -61,7 +61,7 @@ export default function WorkbenchPicker({ label, name, value, defaultValue, opti
 
   return <>
     <button ref={trigger} type="button" className={`workbench-picker${accented ? " is-accented" : ""}`}
-      aria-label={selected ? `${label} · ${selected.label}` : label} title={selected?.detail ?? selected?.label ?? label} aria-haspopup="listbox"
+      data-compact={compactLabel || undefined} aria-label={selected ? `${label} · ${selected.label}` : label} title={selected?.detail ?? selected?.label ?? label} aria-haspopup="listbox"
       aria-expanded={open} aria-controls={id} disabled={unavailable} popoverTarget={id}
       onKeyDown={(event) => {
         if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
@@ -69,7 +69,7 @@ export default function WorkbenchPicker({ label, name, value, defaultValue, opti
           panel.current.showPopover({ source: trigger.current });
         }
       }}>
-      {icon}<span>{triggerText ?? selected?.label ?? label}</span><ChevronDown size={13} aria-hidden="true" />
+      {icon}<span>{selected?.label ?? label}</span><ChevronDown size={13} aria-hidden="true" />
     </button>
     {name && selected && !selected.disabled && <input type="hidden" name={name} value={selected.value} disabled={disabled} />}
     <div ref={panel} id={id} popover="auto" className="workbench-popover workbench-picker-options"

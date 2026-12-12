@@ -1,8 +1,11 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Download, FileText, Folder, History, PanelRightClose, Plus, Search, Upload, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Download, FileText, Folder, FolderUp, History, Image as ImageIcon, PanelRightClose, Plus, Search, Sparkles, X } from "lucide-react";
 import { ArtifactPreview, FilePreview } from "./artifacts.jsx";
+import { imageFileName } from "../src/workbench/chat/image-limits.js";
+import { translations } from "./i18n.js";
+import { ProjectImage } from "./chat-images.jsx";
 import WorkbenchPicker from "./workbench-picker.jsx";
 
 export const executionCopy = {
@@ -15,7 +18,7 @@ export const executionCopy = {
     busy: "运行中，等待文件更新。", loading: "正在加载…", failed: "无法访问此文件或目录。",
     fileTooLarge: "文件超过 256 KiB 的预览上限。",
     workDirectoryMissing: "工作目录不存在，或包含不支持的文件链接。", invalidProjectPath: "请选择项目内的相对目录。",
-    inputs: "输入产物", addFile: "添加文件", addArtifact: "添加产物", addExistingArtifact: "添加已有产物", uploadFiles: "上传图片或文件",
+    inputs: "输入产物", addFile: "添加文件", addArtifact: "添加产物", addExistingArtifact: "添加已有产物", uploadFiles: "上传工作区文件", uploadImages: "上传图片",
     backToAdd: "返回添加菜单", searchArtifacts: "搜索产物文件名", noMatches: "没有匹配的产物。",
     remove: "移除", download: "下载",
     waitingApproval: "等待人工确认", resuming: "正在恢复执行", approvalOutcomeUnknown: "工具结果未知，需要人工核对",
@@ -31,7 +34,7 @@ export const executionCopy = {
     busy: "Waiting for the running task to release its files.", loading: "Loading…", failed: "This file or directory is unavailable.",
     fileTooLarge: "The file exceeds the 256 KiB preview limit.",
     workDirectoryMissing: "The working directory is missing or contains unsupported file links.", invalidProjectPath: "Choose a path inside the project.",
-    inputs: "Input artifacts", addFile: "Add files", addArtifact: "Add artifact", addExistingArtifact: "Add existing artifact", uploadFiles: "Upload images or files",
+    inputs: "Input artifacts", addFile: "Add files", addArtifact: "Add artifact", addExistingArtifact: "Add existing artifact", uploadFiles: "Upload workspace file", uploadImages: "Upload images",
     backToAdd: "Back to add menu", searchArtifacts: "Search artifact filenames", noMatches: "No matching artifacts.",
     remove: "Remove", download: "Download",
     waitingApproval: "Waiting for approval", resuming: "Resuming execution", approvalOutcomeUnknown: "Tool result is unknown. Review required.",
@@ -88,7 +91,7 @@ export function DirectoryTree({ api, project, session, root, generation, copy, o
             </button>
             {expanded[entry.path] && <DirectoryTree {...{ api, project, session, generation, copy, onFile, onChoose }} root={entry.path} />}
           </> : <button className="drawer-entry" type="button" onClick={() => onFile(entry)}>
-            <FileText size={15} /><span>{entry.name}</span></button>}
+            {imageFileName(entry.name) ? <ImageIcon size={15} /> : <FileText size={15} />}<span>{entry.name}</span></button>}
         </li>)}
       </ul>
     </>}
@@ -107,7 +110,7 @@ export function AttachedArtifacts({ locale, value, onChange, disabled }) {
   </div>;
 }
 
-export function AddArtifact({ api, locale, project, value, onChange, disabled, compact, onFiles }) {
+export function AddArtifact({ api, locale, project, value, onChange, disabled, compact, onFiles, onImages, skillPicker, allowArtifacts = true }) {
   const copy = executionCopy[locale];
   const id = useId();
   const trigger = useRef(null);
@@ -115,15 +118,16 @@ export function AddArtifact({ api, locale, project, value, onChange, disabled, c
   const search = useRef(null);
   const upload = useRef(null);
   const [open, setOpen] = useState(false);
-  const [showArtifacts, setShowArtifacts] = useState(false);
+  const [section, setSection] = useState("menu");
   const [query, setQuery] = useState("");
   const params = new URLSearchParams({ inputs: "1" });
   if (project) params.set("project", project);
   if (query.trim()) params.set("q", query.trim());
   const label = compact ? copy.addFile : copy.addArtifact;
   const full = value.length >= 8;
-  const picking = !onFiles || showArtifacts;
-  const { data, error } = useResult(api, open && picking && !full ? `/api/workbench/artifacts?${params}` : null);
+  const hasUploadMenu = Boolean(onFiles || onImages);
+  const picking = !hasUploadMenu || section === "artifacts";
+  const { data, error } = useResult(api, open && picking && !full && allowArtifacts ? `/api/workbench/artifacts?${params}` : null);
   const matches = data?.filter((item) => !value.some(({ id }) => id === item.id));
 
   function close() {
@@ -141,12 +145,14 @@ export function AddArtifact({ api, locale, project, value, onChange, disabled, c
   }, [disabled]);
 
   useEffect(() => {
-    if (open) (picking ? search : upload).current?.focus();
-  }, [open, picking]);
+    if (!open) return;
+    if (section === "skills") panel.current.querySelector('[aria-pressed="true"]')?.focus();
+    else (picking ? search : upload).current?.focus();
+  }, [open, picking, section]);
 
   return <div className="add-artifact">
     <button ref={trigger} type="button" className={compact ? "icon-button composer-add" : "automation-button add-artifact-button"}
-      popoverTarget={id} aria-expanded={open} aria-label={label} title={label} disabled={disabled || (full && !onFiles)}>
+      popoverTarget={id} aria-expanded={open} aria-label={label} title={label} disabled={disabled || (full && !hasUploadMenu)}>
       <Plus size={compact ? 20 : 16} aria-hidden="true" />{!compact && label}
     </button>
     <div ref={panel} id={id} popover="auto" className={`workbench-popover artifact-picker${picking ? "" : " artifact-picker-menu"}`}
@@ -154,22 +160,44 @@ export function AddArtifact({ api, locale, project, value, onChange, disabled, c
       onToggle={(event) => {
         setOpen(event.newState === "open");
         if (event.newState === "closed") {
-          setShowArtifacts(false);
+          setSection("menu");
           setQuery("");
         }
       }}
       onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
-      {!picking ? <>
-        <button ref={upload} type="button" className="artifact-picker-item" onClick={() => { close(); onFiles(); }}>
-          <Upload size={17} aria-hidden="true" /><span>{copy.uploadFiles}</span>
+      {section === "skills" && skillPicker ? <>
+        <button type="button" className="artifact-picker-item" aria-label={copy.backToAdd} onClick={() => setSection("menu")}>
+          <ArrowLeft size={16} /><span>{skillPicker.label}</span>
         </button>
-        <button type="button" className="artifact-picker-item" disabled={full} onClick={() => setShowArtifacts(true)}>
+        <div className="artifact-picker-results">
+          {skillPicker.options.map(({ value, label }) => <button type="button" key={value} className="artifact-picker-item"
+            aria-pressed={value === skillPicker.value} onClick={() => {
+              skillPicker.onChange(value);
+              close();
+              trigger.current.focus();
+            }}>
+            <span>{label}</span>{value === skillPicker.value && <Check size={15} />}
+          </button>)}
+        </div>
+      </> : !picking ? <>
+        {onImages && <button ref={upload} type="button" className="artifact-picker-item" onClick={() => { close(); onImages(); }}>
+          <ImageIcon size={17} aria-hidden="true" />
+          <span>{copy.uploadImages}<small>{translations[locale].imageLimits}</small></span>
+        </button>}
+        {onFiles && <button ref={onImages ? undefined : upload} type="button" className="artifact-picker-item"
+          onClick={() => { close(); onFiles(); }}>
+          <FolderUp size={17} aria-hidden="true" /><span>{copy.uploadFiles}</span>
+        </button>}
+        {allowArtifacts && <button type="button" className="artifact-picker-item" disabled={full} onClick={() => setSection("artifacts")}>
           <FileText size={17} aria-hidden="true" /><span>{copy.addExistingArtifact}</span><ChevronRight size={15} aria-hidden="true" />
-        </button>
+        </button>}
+        {skillPicker && <button type="button" className="artifact-picker-item" aria-label={skillPicker.label} onClick={() => setSection("skills")}>
+          <Sparkles size={17} /><span>{skillPicker.label}</span><ChevronRight size={15} />
+        </button>}
       </> : !full && <>
         <div className="artifact-picker-search">
-          {onFiles ? <button type="button" className="icon-button artifact-picker-back" aria-label={copy.backToAdd}
-            title={copy.backToAdd} onClick={() => { setShowArtifacts(false); setQuery(""); }}>
+          {hasUploadMenu ? <button type="button" className="icon-button artifact-picker-back" aria-label={copy.backToAdd}
+            title={copy.backToAdd} onClick={() => { setSection("menu"); setQuery(""); }}>
             <ArrowLeft size={16} aria-hidden="true" />
           </button> : <Search size={16} aria-hidden="true" />}
           <input ref={search} type="search" maxLength={120} aria-label={copy.searchArtifacts} placeholder={copy.searchArtifacts}
@@ -232,7 +260,7 @@ function Published({ runs, api, project, locale, scope, generation, onArtifact }
 }
 
 export function ProjectFilesDrawer({ api, locale, project, chat, runPath, choosing, busy, generation,
-  selection, setSelection, onClose, onChoose, onUse, onReview, markdownComponents }) {
+  selection, setSelection, onClose, onChoose, onUse, onUseImage, onReview, markdownComponents }) {
   const copy = executionCopy[locale];
   const [tab, setTab] = useState("files");
   const panel = useRef(null);
@@ -254,7 +282,7 @@ export function ProjectFilesDrawer({ api, locale, project, chat, runPath, choosi
   }
   useEffect(() => {
     const escape = (event) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
       if (selection) {
         setTab(shownTab);
         setSelection(null);
@@ -308,8 +336,13 @@ export function ProjectFilesDrawer({ api, locale, project, chat, runPath, choosi
             <DirectoryTree api={api} project={project.id} session={session} root={root} generation={generation}
               copy={copy} onFile={(file) => setSelection({ file })} onChoose={canChoose ? onChoose : null} />
           </div>
-          {selection?.file && <ProjectFilePreview key={selection.file.path} project={project.id}
-            {...{ api, session, locale, markdownComponents, copy, generation }} file={selection.file} />}
+          {selection?.file && (imageFileName(selection.file.name) ? <>
+            <div className="drawer-file-heading"><strong>{selection.file.name}</strong><small>{selection.file.path}</small></div>
+            <ProjectImage key={[project.id, session, selection.file.path, generation].join("/")}
+              name={selection.file.name} url={projectURL(project.id, "download", session, selection.file.path)}
+              copy={translations[locale]} onUse={onUseImage} disabled={busy} />
+          </> : <ProjectFilePreview key={selection.file.path} project={project.id}
+            {...{ api, session, locale, markdownComponents, copy, generation }} file={selection.file} />)}
         </> : <p>{copy.temporary}</p>)}
         {shownTab === "artifacts" && (selection?.id ? <ArtifactPreview key={selection.id} id={selection.id}
           api={api} locale={locale} onUse={onUse} markdownComponents={markdownComponents} /> : <>

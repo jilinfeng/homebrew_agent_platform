@@ -7,7 +7,9 @@ import { checkedReason, optionalVersion } from "./configuration.js";
 export async function resourceQuotas({ token }, workspace) {
   const { rows: [{ policy }] } = await database().query("SELECT workbench_admin.resource_policy($1,$2) AS policy", [token, workspace]);
   if (!policy) throw new RequestError("notFound", 404);
-  return { ...policy, storage: workspace && await workspaceStorage(workspace) };
+  if (!workspace) return { ...policy, storage: null };
+  const { rows: [{ bytes }] } = await database().query("SELECT workbench_admin.chat_image_bytes($1,$2) AS bytes", [token, workspace]);
+  return { ...policy, storage: await workspaceStorage(workspace, Number(bytes)) };
 }
 
 export async function saveResourceQuotas({ token }, workspace, input) {

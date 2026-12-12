@@ -57,7 +57,7 @@ export async function validateDirectory(root, path) {
   }
 }
 
-export async function readProjectText(root, path, { preview = false } = {}) {
+export async function readProjectBytes(root, path, limit, preview = true) {
   const parts = projectPath(path);
   const leaf = parts.pop();
   return inDirectory(root, parts, async (parent) => {
@@ -65,21 +65,27 @@ export async function readProjectText(root, path, { preview = false } = {}) {
     try {
       const info = await handle.stat();
       if (!info.isFile() || info.nlink !== 1) throw new RequestError("fileForbidden", 400);
-      if (info.size > maxText) throw preview ? new RequestError("fileTooLarge", 413) : new RequestError("fileForbidden", 400);
-      const buffer = Buffer.alloc(maxText + 1);
+      if (info.size > limit) throw preview ? new RequestError("fileTooLarge", 413) : new RequestError("fileForbidden", 400);
+      const buffer = Buffer.alloc(Math.min(info.size, limit) + 1);
       let offset = 0;
       while (offset < buffer.length) {
         const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
         if (!bytesRead) break;
         offset += bytesRead;
       }
-      if (offset > maxText) throw preview ? new RequestError("fileTooLarge", 413) : new RequestError("fileForbidden", 400);
-      if (buffer.subarray(0, offset).includes(0)) throw new RequestError("fileForbidden", 400);
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, offset));
+      if (offset > limit) throw preview ? new RequestError("fileTooLarge", 413) : new RequestError("fileForbidden", 400);
+      if (offset !== info.size) throw new RequestError("fileForbidden", 400);
+      return buffer.subarray(0, offset);
     } finally {
       await handle.close();
     }
   });
+}
+
+export async function readProjectText(root, path, { preview = false } = {}) {
+  const bytes = await readProjectBytes(root, path, maxText, preview);
+  if (bytes.includes(0)) throw new RequestError("fileForbidden", 400);
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
 export async function writeProjectText(root, path, content) {
