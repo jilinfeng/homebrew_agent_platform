@@ -547,3 +547,9 @@ input[type="file"]:disabled::file-selector-button { opacity: .65; cursor: defaul
   .composer-actions .workbench-picker > svg:last-child { display: none; }
   .composer-actions .workbench-picker[data-compact] { min-width: 32px; justify-content: center; }
 }
+
+.memory-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 0; font-size: 13px; }
+.memory-settings label { display: inline-flex; align-items: center; gap: 6px; }
+.memory-settings input { accent-color: var(--accent); }
+.memory-settings small, .memory-settings span { color: var(--muted); }
+.composer-context .automation-button[aria-pressed="true"] { color: var(--accent); background: var(--soft-green); }

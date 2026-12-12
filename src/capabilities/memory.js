@@ -38,6 +38,11 @@ export async function listMemories(workspace, projectId = null) {
   return readScopes(workspace, [projectId]);
 }
 
+export async function recallScope(workspace, projectId) {
+  if (databaseScope()?.workspaceId !== workspace) throw new RequestError("notFound", 404);
+  return readScopes(workspace, projectId === null ? [null] : [projectId, null]);
+}
+
 async function readScopes(workspace, scopes) {
   return transaction(database(), async (client) => {
     await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,421809))", [workspace]);
@@ -50,12 +55,13 @@ async function readScopes(workspace, scopes) {
   });
 }
 
-async function changeMemory(workspace, id, input, remove) {
+async function changeMemory(workspace, id, input, remove, authorize) {
   const projectId = input?.projectId ?? null;
   if (databaseScope()?.workspaceId !== workspace) throw new RequestError("notFound", 404);
   const result = await transaction(database(), async (client) => {
     const limit = await lockStorage(client, workspace);
     const { dir, items } = await scopeFiles(client, workspace, projectId);
+    await authorize?.(client);
     const old = items.find((item) => item.id === id);
     if (id && !old) throw new RequestError("notFound", 404);
     if (old && old.revision !== input?.revision) throw new RequestError("memoryConflict", 409);
@@ -89,7 +95,7 @@ async function changeMemory(workspace, id, input, remove) {
   return result;
 }
 
-export const saveMemory = (workspace, id, input) => changeMemory(workspace, id, input, false);
+export const saveMemory = (workspace, id, input, authorize) => changeMemory(workspace, id, input, false, authorize);
 export const deleteMemory = (workspace, id, input) => changeMemory(workspace, id, input, true);
 
 export function searchMemories(items, topic, preferences = false) {
@@ -106,11 +112,4 @@ export function searchMemories(items, topic, preferences = false) {
     for (const word of words) score += title.includes(word) ? 4 : body.includes(word) ? 1 : 0;
     return { item, score };
   }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score).map(({ item }) => item);
-}
-
-export async function recallMemories(workspace, topic, projectId = null) {
-  if (databaseScope()?.workspaceId !== workspace) return [];
-  const items = await readScopes(workspace, projectId === null ? [null] : [projectId, null]);
-  return searchMemories(items, topic, true).slice(0, 6)
-    .map(({ kind, title, content }) => ({ kind, title, content }));
 }

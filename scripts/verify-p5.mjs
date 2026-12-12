@@ -1,3 +1,4 @@
+import { testMemory } from "./verify-memory.mjs";
 import { testChatImages } from "./verify-chat-images.mjs";
 import { testOperations } from "./verify-operations.mjs";
 import { evaluate, recordCase } from "./evaluation-report.mjs";
@@ -418,6 +419,7 @@ try {
     sessions.set("ops", cookie.split(";")[0]);
     await http("/api/admin/workspaces", { account: "ops" });
   };
+  await testMemory({ http, json, chat, chatRun, eventually, ownerA, ownerB });
   await evaluate("approvalRecovery", (onEvaluationRun) => testToolApprovals({
     http, json, chat, chatRun, eventually, ownerA, ownerB, workspaceId: a.workspaceId, onEvaluationRun,
     authenticateOperator, restart: async () => {

@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { withChrome } from "./chrome-session.mjs";
+
+async function verifyMemoryControls() {
+  await withChrome(process.env.P5_TEST_URL, async ({ signIn, wait, evaluate }) => {
+    await signIn("a");
+    const temp = 'document.querySelector(".composer-context button[aria-pressed]")';
+    await wait(() => evaluate(`Boolean(${temp})`), "temporary conversation control");
+    await evaluate(`${temp}.click()`);
+    await wait(() => evaluate(`${temp}.getAttribute("aria-pressed") === "true"`), "enable temporary conversation");
+    await evaluate(`Array.from(document.querySelectorAll(".feature-link"))
+      .find(b => /专家与技能|Experts & skills/i.test(b.textContent)).click()`);
+    await wait(() => evaluate('!!document.querySelector("#capability-title")'), "open capabilities");
+    await evaluate('document.querySelector(".automation-tabs button:last-child").click()');
+    await wait(() => evaluate('document.querySelectorAll(".memory-settings input").length >= 4'), "model consent choices");
+    await evaluate('document.querySelector(".capability-subheading button").click()');
+    await wait(() => evaluate('!!document.querySelector(".automation-form textarea")'), "open Markdown editor");
+    assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"));
+    console.log("W6 temporary conversation, consent controls and Markdown editor passed in mobile Chrome");
+  });
+}
+
+export async function testMemory({ http, json, chat, chatRun, eventually, ownerA, ownerB }) {
+  if (process.env.P5_TEST_CHROME) await verifyMemoryControls();
+  const path = "/api/capabilities/memory";
+  const settings = path + "-settings";
+  const initial = await json(settings, ownerA);
+  assert.deepEqual(initial.models, []);
+  const note = { title: "W6 preference", content: "w6-private-marker", kind: "preference" };
+  const created = await json(path, { ...ownerA, data: note, expect: 201 });
+  const entry = path + "/" + created.id;
+  await http(entry, { ...ownerB, method: "PATCH", data: created, expect: 404 });
+  const tools = ["memory_search", "memory_read", "memory_edit"];
+  const run = (scenario, id, execution) => chat(ownerA.account, "P5 sandbox fixture " +
+    JSON.stringify({ account: "a", steps: [], ...scenario }), id, null, execution);
+  const wait = (job) => eventually(() => chatRun(job, ownerA), (r) => (r.approval && !r.approvalDecision) || ["completed", "failed"].includes(r.status));
+  async function finish(job) {
+    const result = await wait(job);
+    assert.equal(result.status, "completed", result.error);
+    assert.equal(result.answer, "P5 sandbox scenario passed");
+    return result;
+  }
+  const off = { absent: tools, noMemory: true };
+  await finish(await run(off));
+  await http(settings, { ...ownerA, method: "PATCH", data: { ...initial, models: ["qwen"], destinations: {} }, expect: 409 });
+  const enabled = await json(settings, { ...ownerA, method: "PATCH", data: { ...initial, models: ["qwen"] } });
+  await http(settings, { ...ownerA, method: "PATCH", data: initial, expect: 409 });
+  const temp = await run(off, undefined, { temporary: true });
+  await finish(temp);
+  await finish(await run(off, temp.id));
+  const ref = { scope: "personal", id: created.id };
+  const steps = [
+    { name: "memory_search", args: { query: "W6" }, expect: created.id },
+    { name: "memory_read", args: ref, expect: note.content },
+    { name: "memory_edit", args: { ...ref, ...note, content: "w6-approved", revision: created.revision }, expect: created.id },
+  ];
+  if (process.env.P5_CHAT_SANDBOX === "1") {
+    steps.unshift({ name: "read", args: { name: "/memory/personal/entries/" + created.id + ".md" }, expect: note.content });
+  }
+  const edit = await run({ present: tools, steps, requireMemory: true }, undefined, { approvalMode: "auto" });
+  const pending = await wait(edit);
+  assert.equal(pending.approval?.tool, "memory_edit", JSON.stringify(pending));
+  assert.ok(pending.approval.before.includes(note.content));
+  assert.ok(pending.approval.content.includes("w6-approved"));
+  assert.equal((await json(path, ownerA)).find((row) => row.id === created.id).content, note.content);
+  await json("/api/workbench/runs/" + edit.runId + "/approval", { ...ownerA, data: { id: pending.approval.id, decision: "approve" } });
+  const result = await finish(edit);
+  assert.ok(result.memoryRefs.some((row) => row.id === created.id));
+  const saved = (await json(path, ownerA)).find((row) => row.id === created.id);
+  assert.equal(saved.content, "w6-approved");
+  await http(entry, { ...ownerA, method: "PATCH", data: created, expect: 409 });
+  const blocked = await run({ steps: [{ name: "memory_edit", args: { ...ref, ...note, revision: saved.revision } }] });
+  const approval = (await wait(blocked)).approval;
+  assert.equal(approval.tool, "memory_edit");
+  await json(settings, { ...ownerA, method: "PATCH", data: { ...enabled, models: [] } });
+  await json("/api/workbench/runs/" + blocked.runId + "/approval", { ...ownerA, data: { id: approval.id, decision: "approve" } });
+  const revoked = await wait(blocked);
+  assert.equal(revoked.status, "failed");
+  assert.equal(revoked.error, "approvalChanged");
+  assert.equal((await json(path, ownerA)).find((row) => row.id === created.id).content, "w6-approved");
+  await finish(await run(off, edit.id));
+  await json(entry, { ...ownerA, method: "DELETE", data: { revision: saved.revision } });
+  console.log("W6 memory isolation, model consent, temporary sessions, recall, approved edit and revocation passed");
+}
