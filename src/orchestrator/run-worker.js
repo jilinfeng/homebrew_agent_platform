@@ -1,3 +1,4 @@
+import { runOrganizer } from "../capabilities/memory-organizer.js";
 import { prepareMemory, canReplayMemory } from "../capabilities/memory-runtime.js";
 import { startWorkerOperations } from "../admin/worker-operations.js";
 import { copyFile, mkdir, rm, stat } from "node:fs/promises";
@@ -590,6 +591,7 @@ async function runJob(lock, run, releaseSession) {
   await cleanHostStaging(run, released);
 }
 
+let organizer;
 let stopAutomation;
 let notifications;
 let stopOperations;
@@ -597,6 +599,7 @@ try {
   stopAutomation = await startAutomationWorker(stopping.signal);
   notifications = runNotificationWorker(stopping.signal);
   stopOperations = await startWorkerOperations();
+  organizer = runOrganizer(stopping.signal);
   console.log("Workbench Worker ready");
   while (!stopping.signal.aborted) {
     let client;
@@ -637,6 +640,7 @@ try {
   }
 } finally {
   stopping.abort("interrupted");
+  await organizer;
   await stopAutomation?.();
   await notifications;
   await stopOperations?.();

@@ -80,6 +80,7 @@ services:
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       ZAI_API_KEY: ${ZAI_API_KEY:-}
       ZAI_CODING_CN_API_KEY: ${ZAI_CODING_CN_API_KEY:-}
+      MEMORY_ORGANIZER_MODEL: ${MEMORY_ORGANIZER_MODEL:-}
       ZAI_API_MODE: ${ZAI_API_MODE:-coding-cn}
       QWEN_BASE_URL: ${QWEN_BASE_URL:-http://host.docker.internal:8000/v1}
       QWEN_MODEL: ${QWEN_MODEL:-dsif2012-Qwen4-35B-A3B-Uncensored-oQ4e-mtp}
@@ -119,6 +120,7 @@ services:
       P1_ARTIFACT_DIR: /app/.p1-artifacts
       QWEN_BASE_URL: ${QWEN_BASE_URL:-http://host.docker.internal:8000/v1}
       QWEN_MODEL: ${QWEN_MODEL:-dsif2012-Qwen4-35B-A3B-Uncensored-oQ4e-mtp}
+      MEMORY_ORGANIZER_MODEL: ${MEMORY_ORGANIZER_MODEL:-}
       ZAI_API_MODE: ${ZAI_API_MODE:-coding-cn}
       P1_ARTIFACT_ACCEL: ${P1_ARTIFACT_ACCEL:-0}
     ports:

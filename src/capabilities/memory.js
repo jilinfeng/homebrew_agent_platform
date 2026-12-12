@@ -24,7 +24,7 @@ async function scopeFiles(client, workspace, projectId) {
     throw new RequestError("notFound", 404);
   }
   const { rows } = await client.query(`
-    SELECT id, kind, revision, locked, hash, project_id AS "projectId", updated_at AS "updatedAt"
+    SELECT id, kind, revision, locked, hash, source_run AS "sourceRun", project_id AS "projectId", updated_at AS "updatedAt"
     FROM p3_memories WHERE workspace_id=$1 AND project_id IS NOT DISTINCT FROM $2
     ORDER BY updated_at DESC, id`, [workspace, projectId]);
   const dir = await memoryDirectory(workspace, projectId);
@@ -55,17 +55,19 @@ async function readScopes(workspace, scopes) {
   });
 }
 
-async function changeMemory(workspace, id, input, remove, authorize) {
+async function changeMemory(workspace, id, input, remove, authorize, sourceRun = null) {
   const projectId = input?.projectId ?? null;
   if (databaseScope()?.workspaceId !== workspace) throw new RequestError("notFound", 404);
   const result = await transaction(database(), async (client) => {
     const limit = await lockStorage(client, workspace);
     const { dir, items } = await scopeFiles(client, workspace, projectId);
-    await authorize?.(client);
+    if (await authorize?.(client, items) === false) return null;
     const old = items.find((item) => item.id === id);
     if (id && !old) throw new RequestError("notFound", 404);
     if (old && old.revision !== input?.revision) throw new RequestError("memoryConflict", 409);
     if (remove) {
+      await client.query(`INSERT INTO memory_blocks(workspace_id,topic) VALUES($1,$2) ON CONFLICT DO NOTHING`,
+        [workspace, memoryTopic(projectId, old.title)]);
       await client.query("DELETE FROM p3_memories WHERE id=$1 AND workspace_id=$2", [id, workspace]);
       return { ok: true };
     }
@@ -79,14 +81,15 @@ async function changeMemory(workspace, id, input, remove, authorize) {
     await publishFile(entries, entryName(item), raw);
     const params = [workspace, item.id, item.kind, item.locked, digest(raw), item.revision];
     const { rows: [saved] } = await client.query(id ? `
-      UPDATE p3_memories SET kind=$3, locked=$4, hash=$5, revision=$6, updated_at=clock_timestamp()
+      UPDATE p3_memories SET source_run=NULL, kind=$3, locked=$4, hash=$5, revision=$6, updated_at=clock_timestamp()
       WHERE workspace_id=$1 AND id=$2 RETURNING updated_at AS "updatedAt"` : `
-      INSERT INTO p3_memories(workspace_id,id,kind,locked,hash,revision,project_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING updated_at AS "updatedAt"`,
-    id ? params : [...params, projectId]);
+      INSERT INTO p3_memories(workspace_id,id,kind,locked,hash,revision,project_id,source_run)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING updated_at AS "updatedAt"`,
+    id ? params : [...params, projectId, sourceRun]);
     if (!saved) throw new RequestError("memoryConflict", 409);
     return { ...item, ...saved };
   });
+  if (!result) return null;
   await transaction(database(), async (client) => {
     await lockStorage(client, workspace);
     const { dir, items } = await scopeFiles(client, workspace, projectId);
@@ -94,6 +97,10 @@ async function changeMemory(workspace, id, input, remove, authorize) {
   });
   return result;
 }
+
+export const memoryTopic = (project, title) => digest(JSON.stringify([project, title.normalize("NFKC").trim().toLowerCase()]));
+export const saveLearnedMemory = (workspace, input, runId, authorize) =>
+  changeMemory(workspace, null, { ...input, locked: false }, false, authorize, runId);
 
 export const saveMemory = (workspace, id, input, authorize) => changeMemory(workspace, id, input, false, authorize);
 export const deleteMemory = (workspace, id, input) => changeMemory(workspace, id, input, true);

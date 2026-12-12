@@ -115,7 +115,7 @@ async function loadMemory(run, topic, writable) {
     const { rows } = await client.query(`SELECT id,revision FROM p3_memories
       WHERE workspace_id=$1 AND (project_id IS NULL OR project_id=$2)`, [workspace, run.project_id]);
     const versions = new Map(rows.map((row) => [row.id, row.revision]));
-    if (versions.size !== items.length || items.some((m) => versions.get(m.id) !== m.revision)) throw conflict();
+    if (items.some((m) => versions.get(m.id) !== m.revision)) throw conflict();
   }
 
   function get(args) {
@@ -198,7 +198,7 @@ async function loadMemory(run, topic, writable) {
 
 export function canReplayMemory(previous, current) {
   if (!previous?.stamp) return true;
-  if (previous.stamp !== current.stamp || previous.versions.length !== current.versions.length) return false;
+  if (previous.stamp !== current.stamp) return false;
   const allowed = new Map(current.versions);
   return previous.versions.every(([id, revision]) => allowed.get(id) === revision);
 }
