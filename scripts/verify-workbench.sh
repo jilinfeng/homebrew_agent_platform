@@ -72,11 +72,17 @@ for user in owner-a owner-b fresh; do
   printf '%s\n' "$P5_TEST_ACCOUNT_PASSWORD" | node src/database/setup.js create-account "$user@example.test"
 done
 printf '%s\n' "$P5_TEST_ACCOUNT_PASSWORD" | node src/database/setup.js create-admin ops@example.test
+node scripts/verify-image-migration.mjs
 node scripts/p5-fixtures.mjs seed "$P5_TEST_FIXTURE"
 for account in a b; do
   workspace_id="$(node -e 'console.log(require(process.env.P5_TEST_FIXTURE)[process.argv[1]].workspaceId)' "$account")"
   printf 'synthetic-model-%s\n' "$account" | node src/database/setup.js import-model-credential "$workspace_id" qwen
 done
+
+if [[ "${W6_TEST_ORGANIZER:-0}" = 1 ]]; then
+  node scripts/verify-organizer.mjs
+  exit 0
+fi
 
 # The image submission fixture cancels its run before the Worker starts.
 image_workspace="$(node -e 'console.log(require(process.env.P5_TEST_FIXTURE).a.workspaceId)')"
@@ -107,7 +113,10 @@ stub_pid=$!
 export QWEN_BASE_URL="http://127.0.0.1:$stub_port/v1"
 web_port="$(local_port)"
 export BETTER_AUTH_URL="http://127.0.0.1:$web_port" P5_TEST_URL="http://127.0.0.1:$web_port"
-PGUSER=workbench_web PGPASSWORD="$WORKBENCH_WEB_DB_PASSWORD" \
+# Exercise project browsing in Chrome even when the local Worker uses fixtures.
+web_sandbox="$P5_CHAT_SANDBOX"
+if [[ -n "${P5_TEST_CHROME:-}" ]]; then web_sandbox=1; fi
+P5_CHAT_SANDBOX="$web_sandbox" PGUSER=workbench_web PGPASSWORD="$WORKBENCH_WEB_DB_PASSWORD" \
   node --import ./scripts/p5-feishu-fetch.mjs node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port "$web_port" > "$stage/web.log" 2>&1 &
 web_pid=$!
 for attempt in {1..80}; do

@@ -1,3 +1,4 @@
+import { measureMemory } from "./memory.js";
 import { observeConnector } from "../admin/connector-observations.js";
 import { recordResourceDenial, storageAndSandboxErrors } from "../resources/limits.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -56,8 +57,13 @@ export function createUsageMeter(client, kind, run) {
     if (!started) throw new RequestError("stopped", 409);
   }
 
-  async function settle(ticket, outcome, observed = null, estimated = null) {
+  async function settle(ticket, outcome, observed = null, estimated = null, memory) {
     try {
+      if (memory) {
+        await client.query("SELECT workbench_scope.settle_with_memory($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+          [ticket.id, observed, estimated, outcome, ...memory]);
+        return;
+      }
       await client.query("SELECT workbench_scope.settle_usage($1,$2,$3,$4)", [ticket.id, observed, estimated, outcome]);
     } catch {
       blocked ||= new RequestError("usageUnavailable", 503);
@@ -94,10 +100,14 @@ export function createUsageMeter(client, kind, run) {
     } };
   }
 
-  function modelStream(stream, model, context, options, authorize) {
+  function modelStream(stream, model, context, options, authorize, prepareContext) {
     return lazyStream(model, async () => {
       const signal = options?.signal;
       signal?.throwIfAborted();
+      let memory;
+      if (prepareContext) context = await prepareContext(context, model, (prompt, guidance, prepared = context) => {
+        memory = measureMemory(prepared, prompt, guidance);
+      });
       const inputEstimate = tokenEstimate(context, model);
       const ticket = await reserve("model", randomUUID(), null, inputEstimate, options?.maxTokens ?? model.maxTokens);
       return (async function* () {
@@ -122,14 +132,14 @@ export function createUsageMeter(client, kind, run) {
               const count = message.usage?.totalTokens;
               const observed = Number.isSafeInteger(count) && count > 0 ? count : null;
               const estimated = observed === null && event.type === "done" ? inputEstimate + tokenEstimate(message.content, model) : null;
-              await settle(ticket, event.type === "done" ? "completed" : started ? "unknown" : "failed", observed, estimated);
+              await settle(ticket, event.type === "done" ? "completed" : started ? "unknown" : "failed", observed, estimated, memory);
               terminal = true;
               if (started && !signal?.aborted) await observeConnector(client, run.model, event.type === "done");
             }
             yield event;
           }
         } finally {
-          if (!terminal) await settle(ticket, started ? "unknown" : "failed");
+          if (!terminal) await settle(ticket, started ? "unknown" : "failed", null, null, memory);
         }
       })();
     }, undefined, options?.signal);

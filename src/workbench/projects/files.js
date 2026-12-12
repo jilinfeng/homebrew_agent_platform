@@ -15,7 +15,7 @@ export function projectPath(path) {
   return parts;
 }
 
-async function inDirectory(root, parts, operation, create = false) {
+export async function inDirectory(root, parts, operation, create = false) {
   let location = root;
   let parent = await open(root, directoryFlags);
   try {

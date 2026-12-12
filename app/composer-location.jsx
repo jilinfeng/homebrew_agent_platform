@@ -1,22 +1,18 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, FolderOpen, FolderTree, HardDrive, PanelRightOpen } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FolderOpen, HardDrive, PanelRightOpen } from "lucide-react";
 import { projectCopy } from "./projects.jsx";
-import { executionCopy } from "./project-files-drawer.jsx";
 import { translations } from "./i18n.js";
 
-export default function ComposerLocation({ locale, project, selection, workDir, onDirectory, onProject, onFiles, disabled }) {
+export default function ComposerLocation({ locale, project, selection, onProject, onFiles, disabled }) {
   const id = useId();
   const trigger = useRef(null);
   const panel = useRef(null);
   const [open, setOpen] = useState(false);
   const projects = projectCopy[locale];
-  const files = executionCopy[locale];
   const copy = translations[locale];
-  const directory = workDir || files.root;
   const label = project ? project.name : selection?.loading ? projects.loading : projects.noProject;
-  const title = project ? label + " · " + directory : label;
   const options = selection && [{ id: "", name: projects.noProject }, ...selection.items];
 
   useEffect(() => {
@@ -31,7 +27,7 @@ export default function ComposerLocation({ locale, project, selection, workDir, 
 
   return <>
     <button type="button" ref={trigger} popoverTarget={id} className="workbench-picker composer-location"
-      aria-controls={id} aria-expanded={open} aria-label={projects.choose + " · " + title} title={title} disabled={disabled}
+      aria-controls={id} aria-expanded={open} aria-label={projects.choose + " · " + label} title={label} disabled={disabled}
       onKeyDown={(event) => {
         if (!open && ["ArrowDown", "ArrowUp"].includes(event.key)) {
           event.preventDefault();
@@ -39,7 +35,6 @@ export default function ComposerLocation({ locale, project, selection, workDir, 
         }
       }}>
       <FolderOpen size={14} /><span>{label}</span>
-      {project && workDir && <span className="location-leaf">/ {workDir.split("/").at(-1)}</span>}
       <ChevronDown size={13} />
     </button>
     <div ref={panel} id={id} popover="auto" className="workbench-popover location-panel" role="group" aria-label={projects.choose}
@@ -59,9 +54,6 @@ export default function ComposerLocation({ locale, project, selection, workDir, 
         const index = buttons.indexOf(document.activeElement);
         buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus();
       }}>
-      {project && <button type="button" className="artifact-picker-item" onClick={() => choose(onDirectory)}>
-        <FolderTree size={16} /><span>{files.directory}<small>{directory}</small></span><ChevronRight size={14} />
-      </button>}
       <button type="button" className="artifact-picker-item" onClick={() => choose(onFiles)}>
         <HardDrive size={16} /><span>{copy.files}</span><ChevronRight size={14} />
       </button>

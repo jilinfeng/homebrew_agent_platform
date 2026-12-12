@@ -16,7 +16,7 @@ const diagnostics = {
   stopped: "运行已停止", interrupted: "执行中断", approvalRejected: "确认被拒绝", approvalExpired: "确认已过期",
   approvalOutcomeUnknown: "工具结果待人工核对", chatSandboxUnavailable: "沙箱暂不可用", chatSandboxQuotaExceeded: "沙箱额度不足",
   artifactDeliveryExpired: "产物交付超时", failed: "运行失败",
-  toolDisabled: "工具已停用", workDirectoryMissing: "工作目录不可用",
+  toolDisabled: "工具已停用", workDirectoryMissing: "项目文件不可用",
 };
 const outcomes = {
   executed: "已执行", unknown: "待核对", rejected: "已拒绝", expired: "已过期", cancelled: "已取消", changed: "已重新发起", failed: "失败", disabled: "工具已停用",

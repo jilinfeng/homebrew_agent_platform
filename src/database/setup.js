@@ -1,8 +1,12 @@
+import { lifecycle } from "../capabilities/memory-lifecycle.js";
+import { candidate } from "../capabilities/memory-extraction.js";
+import { migrateMemories } from "../capabilities/memory-files.js";
 import { getMigrations } from "better-auth/db/migration";
 import { readFile } from "node:fs/promises";
 import { createAuth } from "../workbench/auth.js";
 import { createAdminAuth } from "../admin/auth.js";
 import { database, transaction } from "./client.js";
+import { migrateImageFiles } from "./migrate-image-files.js";
 import { migrateAutomationQueue } from "../automations/queue.js";
 import { importModelCredential } from "../agent-runtime/model-credentials.js";
 
@@ -50,6 +54,24 @@ async function configureRuntimeRoles(client) {
       }
     }
   });
+}
+
+// Older organizers kept only a note-level flag, even after its explicit source was deleted.
+async function migrateEvidence(db) {
+  await db.query("ALTER TABLE p3_memories ADD COLUMN explicit_evidence uuid[] NOT NULL DEFAULT '{}'");
+  const { rows } = await db.query("SELECT id,workspace_id,project_id,kind,evidence FROM p3_memories WHERE standing");
+  for (const note of rows) {
+    const { rows: sources } = await db.query(`SELECT id,created_at,session_id,prompt FROM p1_runs
+      WHERE workspace_id=$1 AND id=ANY($2)`, [note.workspace_id, note.evidence]);
+    for (const row of sources) row.explicit = candidate(row.prompt, note.project_id)?.explicit;
+    const life = lifecycle(note.kind, sources, note);
+    const insufficient = !life?.standing && new Set(sources.map((r) => r.session_id)).size < 2;
+    await db.query(`UPDATE p3_memories SET explicit_evidence=$2,standing=$3,
+      stage=CASE WHEN stage='archived' THEN stage ELSE $4 END,
+      deadline=CASE WHEN stage='archived' THEN deadline WHEN $5 THEN now() ELSE $6 END
+      WHERE id=$1`, [note.id, life?.explicitEvidence ?? [], life?.standing ?? false,
+      life?.stage ?? "active", insufficient, life?.deadline ?? null]);
+  }
 }
 
 async function applyMigration(client, version, file, prepare) {
@@ -142,8 +164,42 @@ try {
       if (!applied.has("chat-approval-mode.sql")) {
         await applyMigration(client, "chat-approval-mode.sql", "./migrations/chat-approval-mode.sql");
       }
+      if (!applied.has("project-root.sql")) {
+        await applyMigration(client, "project-root.sql", "./migrations/project-root.sql");
+      }
       if (!applied.has("chat-images.sql")) {
         await applyMigration(client, "chat-images.sql", "./migrations/chat-images.sql");
+      }
+      if (!applied.has("chat-image-files.sql")) {
+        let migrated = 0;
+        await applyMigration(client, "chat-image-files.sql", "./migrations/chat-image-files.sql", async (connection) => {
+          migrated = await migrateImageFiles(connection);
+        });
+        if (migrated) {
+          await client.query("VACUUM (FULL, ANALYZE) public.p1_chat_images");
+          console.log(`Moved ${migrated} chat images to workspace storage`);
+        }
+      }
+      if (!applied.has("memory-files.sql")) {
+        await applyMigration(client, "memory-files.sql", "./migrations/memory-files.sql", migrateMemories);
+      }
+      if (!applied.has("memory-runtime.sql")) {
+        await applyMigration(client, "memory-runtime.sql", "./migrations/memory-runtime.sql");
+      }
+      if (!applied.has("memory-organizer.sql")) {
+        await applyMigration(client, "memory-organizer.sql", "./migrations/memory-organizer.sql");
+      }
+      if (!applied.has("memory-organizer-target.sql")) {
+        await applyMigration(client, "memory-organizer-target.sql", "./migrations/memory-organizer-target.sql");
+      }
+      if (!applied.has("memory-lifecycle.sql")) {
+        await applyMigration(client, "memory-lifecycle.sql", "./migrations/memory-lifecycle.sql");
+      }
+      if (!applied.has("memory-evidence.sql")) {
+        await applyMigration(client, "memory-evidence.sql", "./migrations/memory-evidence.sql", migrateEvidence);
+      }
+      if (!applied.has("memory-semantic.sql")) {
+        await applyMigration(client, "memory-semantic.sql", "./migrations/memory-semantic.sql");
       }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`

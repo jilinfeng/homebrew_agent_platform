@@ -1,3 +1,4 @@
+import { prepareMemory } from "../capabilities/memory-runtime.js";
 import { randomUUID } from "node:crypto";
 import { database, scopedLockedConnection, transaction, withDatabaseScope } from "../database/client.js";
 import { reserveExecution } from "../resources/limits.js";
@@ -13,7 +14,7 @@ import { runCapabilities } from "../capabilities/run-capabilities.js";
 import { draftScript, ScriptError } from "../capabilities/scripts.js";
 import { briefingArtifact, preparedAutomationArtifacts, stageAutomationArtifacts } from "./reports.js";
 import { commitArtifacts } from "../workbench/artifacts/artifacts.js";
-import { checkProjectDirectory, getProject, initializeProjectChat } from "../workbench/projects/projects.js";
+import { checkProjectRoot, getProject, initializeProjectChat } from "../workbench/projects/projects.js";
 
 const active = ["queued", "running", "publishing"];
 
@@ -84,7 +85,10 @@ async function generate(client, run, signal) {
         () => draftScript(run, controller.signal, deadline), { signal: controller.signal });
     } else {
       const model = await workspaceModel(run, undefined, config);
+      const memory = await prepareMemory(run, run.topic, false);
+      memory.bind?.(model.profile);
       const capabilities = await runCapabilities(run.workspace_id, run.topic, run.skill_version_id, config, run.config_snapshot);
+      capabilities.tools.push(...memory.tools);
       await recordRunConfig(client, "p2_runs", run, config, {
         ...model, model: run.model, skillVersion: capabilities.skill?.id, context7Credential: capabilities.context7Credential,
       });
@@ -162,15 +166,15 @@ async function processScopedRun(client, id, signal, recoverOnly) {
         const session = randomUUID();
         const execution = randomUUID();
         const project = run.project_id && await getProject(connection, run.workspace_id, run.project_id);
-        await checkProjectDirectory(project, null, run.work_dir);
+        await checkProjectRoot(project, null);
         await connection.query(`
           INSERT INTO p1_sessions(id, workspace_id, title, project_id) VALUES ($1,$2,$3,$4)`,
         [session, run.workspace_id, run.title, run.project_id]);
         if (project) await initializeProjectChat(connection, project, session);
         await connection.query(`
-          INSERT INTO p1_runs(id, session_id, workspace_id, model, locale, prompt, skill_version_id, work_dir, input_artifacts, resource_active)
-          VALUES ($1,$2,$3,$4,'zh-CN',$5,$6,$7,$8,true)`,
-        [execution, session, run.workspace_id, run.model, run.topic || run.title, run.skill_version_id, run.work_dir, run.input_artifacts]);
+          INSERT INTO p1_runs(id, session_id, workspace_id, model, locale, prompt, skill_version_id, input_artifacts, resource_active)
+          VALUES ($1,$2,$3,$4,'zh-CN',$5,$6,$7,true)`,
+        [execution, session, run.workspace_id, run.model, run.topic || run.title, run.skill_version_id, run.input_artifacts]);
         await connection.query(`
           UPDATE p2_runs SET status='running', started_at=clock_timestamp(), execution_id=$2 WHERE id=$1`,
         [id, execution]);

@@ -1,3 +1,4 @@
+import { memoryDirectory } from "../../capabilities/memory-files.js";
 import { allowGrowth, fileSize, lockStorage, storedBytes } from "../../resources/storage.js";
 import { execFile } from "node:child_process";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
@@ -66,6 +67,7 @@ export async function createProject(workspaceId, { name, git: useGit = false, fi
       folder = projectRoot(project);
       const directory = join(folder, "files");
       await mkdir(directory, { recursive: true, mode: 0o700 });
+      await memoryDirectory(workspaceId, id);
       const limit = await lockStorage(client, workspaceId);
       for (const { path, content } of files) await storeProjectText(workspaceId, limit, directory, path, content);
       if (useGit) {
@@ -166,22 +168,40 @@ async function recoverDraft(client, project, session, location, readOnly = false
   await rm(path);
 }
 
-export async function checkProjectDirectory(project, session, path) {
-  if (!project) {
-    if (path) throw new RequestError("invalidProjectPath", 400);
-    return;
-  }
-  const root = session && project.git ? sessionDir(project, session) : projectRoot(project);
-  await validateDirectory(join(root, "files"), path);
+export function projectFileRoot(project, session) {
+  return join(session && project.git ? sessionDir(project, session) : projectRoot(project), "files");
+}
+
+// Git merges advance the shared ref. Refresh its checkout as well so that
+// the file drawer and a new chat both see the same reviewed files as HEAD.
+async function refreshSharedFiles(client, project) {
+  const location = gitRoot(project);
+  const tree = await rev(location, "HEAD^{tree}");
+  if ((await git(location, ["write-tree"])).stdout.trim() === tree) return;
+  const limit = await lockStorage(client, project.workspace_id);
+  if (limit != null) await allowGrowth(project.workspace_id, limit,
+    await treeBytes(location, tree) - await storedBytes(projectFileRoot(project, null)));
+  await git(location, ["read-tree", "-m", "-u", tree]);
+}
+
+export async function prepareImageDirectory(client, project, session) {
+  if (session) await sessionLock(client, session);
+  await projectLock(client, project.id);
+  if (session && project.git) await recoverDraft(client, project, session, await index(project, session));
+  if (!session && project.git) await refreshSharedFiles(client, project);
+}
+
+export async function checkProjectRoot(project, session) {
+  if (project) await validateDirectory(projectFileRoot(project, session), "");
 }
 
 export async function prepareProjectWork(client, run) {
-  if (!run.project_id) return checkProjectDirectory(null, null, run.work_dir);
+  if (!run.project_id) return;
   return transaction(client, async (connection) => {
     const project = await getProject(connection, run.workspace_id, run.project_id);
     await projectSession(connection, project, run.session_id);
     if (project.git) await recoverDraft(connection, project, run.session_id, await index(project, run.session_id));
-    await checkProjectDirectory(project, run.session_id, run.work_dir);
+    await checkProjectRoot(project, run.session_id);
     return { git: project.git };
   });
 }
@@ -199,9 +219,9 @@ export async function projectBrowser(workspaceId, id, session, path, mode) {
       const { rows: [{ available }] } = await client.query(
         "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 5158)) AS available", [id]);
       if (!available) throw new RequestError("busy", 409);
+      if (project.git) await refreshSharedFiles(client, project);
     }
-    const base = project.git && session ? sessionDir(project, session) : projectRoot(project);
-    const root = join(base, "files");
+    const root = projectFileRoot(project, session);
     try {
       if (mode === "directory") return { path, entries: await projectEntries(root, path) };
       const name = projectPath(path).at(-1);
@@ -211,6 +231,7 @@ export async function projectBrowser(workspaceId, id, session, path, mode) {
       const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
       if (mode === "download") {
         return new Response(content, { headers: { ...headers, "Content-Type": "application/octet-stream",
+          ...(imageFileName(name) && { "X-Image-SHA256": createHash("sha256").update(content).digest("hex") }),
           "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}` } });
       }
       const ext = name.split(".").at(-1).toLowerCase();
@@ -277,7 +298,7 @@ export async function projectFile(workspaceId, id, path, session, input) {
       return { content: (await git(gitRoot(project), ["show", `HEAD:${path}`])).stdout };
     }
     if (project.git) await recoverDraft(client, project, session, await index(project, session), input === undefined);
-    const folder = project.git ? join(sessionDir(project, session), "files") : join(projectRoot(project), "files");
+    const folder = projectFileRoot(project, session);
     if (input === undefined) return { content: await readProjectText(folder, path) };
     await projectLock(client, id);
     await storeProjectText(workspaceId, await lockStorage(client, workspaceId), folder, path, input.content);
@@ -321,15 +342,19 @@ async function mergeTree(location, target, snapshot) {
   return { tree, conflicts };
 }
 
-async function updateDraft(client, project, session, location, commit, tree, updates) {
+async function updateDraft(client, project, session, location, commit, tree, updates, merge = false) {
   const limit = await lockStorage(client, project.workspace_id);
-  if (limit != null) await allowGrowth(project.workspace_id, limit,
-    await treeBytes(location, tree) - await storedBytes(join(sessionDir(project, session), "files")));
+  if (limit != null) {
+    const size = await treeBytes(location, tree);
+    const sharedGrowth = merge ? size - await storedBytes(projectFileRoot(project, null)) : 0;
+    await allowGrowth(project.workspace_id, limit, size - await storedBytes(projectFileRoot(project, session)) + sharedGrowth);
+  }
   const path = join(sessionDir(project, session), "pending.json");
   await writeFile(path + ".tmp", JSON.stringify({ commit, tree }), { mode: 0o600 });
   await rename(path + ".tmp", path);
   await git(location, ["update-ref", "--stdin"], { input: updates.join("\n") + "\n" });
   await git(location, ["read-tree", "--reset", "-u", tree]);
+  if (merge) await git(gitRoot(project), ["read-tree", "-m", "-u", tree]);
   await rm(path);
 }
 
@@ -362,7 +387,7 @@ export async function projectMerge(workspaceId, id, session, action, input) {
       const { stdout: reference } = await git(shared, ["symbolic-ref", "HEAD"]);
       await getProject(client, workspaceId, id);
       await updateDraft(client, project, session, location, commit, approved.tree,
-        [`update ${reference.trim()} ${commit} ${target}`, `update ${branchRef(session)} ${commit} ${base}`]);
+        [`update ${reference.trim()} ${commit} ${target}`, `update ${branchRef(session)} ${commit} ${base}`], true);
       return { merged: commit };
     }
     const snapshot = (await git(location, ["commit-tree", draft, "-p", base, "-m", "Workbench draft"])).stdout.trim();
@@ -377,7 +402,7 @@ export async function projectMerge(workspaceId, id, session, action, input) {
       return { target, conflicts };
     }
     if (conflicts.length) return { target, conflicts };
-    const { stdout: diff } = await git(location, ["diff", "--no-ext-diff", "--no-textconv", "--full-index", "--binary", target, tree, "--"]);
+    const { stdout: diff } = await git(location, ["diff", "--no-ext-diff", "--no-textconv", "--full-index", target, tree, "--"]);
     return { target, conflicts, diff, token: reviewToken({ scope, base, target, draft, snapshot, tree, until: Date.now() + 900000 }) };
   });
 }

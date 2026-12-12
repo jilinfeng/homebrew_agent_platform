@@ -22,14 +22,14 @@ export async function storedBytes(path) {
   return bytes;
 }
 
-export async function workspaceStorage(workspace, images = 0) {
+export async function workspaceStorage(workspace) {
   const data = resolve(/* turbopackIgnore: true */ process.env.P1_DATA_DIR || ".p1-data");
   const artifacts = resolve(/* turbopackIgnore: true */ process.env.P1_ARTIFACT_DIR || join(data, "artifacts"));
-  const [files, projects, published] = await Promise.all([
+  const [files, projects, published, images, memories] = await Promise.all([
     storedBytes(join(data, "files", workspace)), storedBytes(join(data, "projects", workspace)),
-    storedBytes(join(artifacts, workspace)),
+    storedBytes(join(artifacts, workspace)), storedBytes(join(data, "chat-images", workspace)), storedBytes(join(data, "memories", workspace)),
   ]);
-  return { files, projects, artifacts: published, images, bytes: files + projects + published + images };
+  return { files, projects, artifacts: published, images, memories, bytes: files + projects + published + images + memories };
 }
 
 // Keep the lock through promotion on the shared volumes. Stat the volumes for
@@ -37,12 +37,7 @@ export async function workspaceStorage(workspace, images = 0) {
 export async function lockStorage(client, workspace) {
   await client.query("SELECT pg_advisory_xact_lock_shared(421809)");
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,421809))", [workspace]);
-  const { storageBytes } = await resourcePolicy(client);
-  if (storageBytes == null) return null;
-  // The workspace lock serializes both database attachments and writes on the shared volumes.
-  const { rows: [{ bytes }] } = await client.query(`
-    SELECT coalesce(sum(byte_size), 0) AS bytes FROM p1_chat_images WHERE workspace_id=$1`, [workspace]);
-  return Math.max(0, storageBytes - Number(bytes));
+  return (await resourcePolicy(client)).storageBytes;
 }
 
 export async function allowGrowth(workspace, limit, delta) {

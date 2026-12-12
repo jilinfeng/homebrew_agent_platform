@@ -1,8 +1,10 @@
 import sharp from "sharp";
 import { database } from "../../database/client.js";
-import { allowGrowth, lockStorage } from "../../resources/storage.js";
-import { RequestError } from "../request.js";
-import { chatImageTypes, maxChatImageBytes, maxChatImages, maxChatImageTotalBytes } from "./image-limits.js";
+import { imageHash, originalBytes, planImageFiles } from "./image-files.js";
+import { readProjectBytes } from "../projects/files.js";
+import { downloadWorkspaceFile } from "../workspaces/files.js";
+import { RequestError, uuid } from "../request.js";
+import { chatImageTypes, imageFileName, maxChatImageBytes, maxChatImages, maxChatImageTotalBytes } from "./image-limits.js";
 
 const pngHeader = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const jpegHeader = Buffer.from([255, 216, 255]);
@@ -46,21 +48,71 @@ export async function validateChatImages(files) {
   return images;
 }
 
-export async function storeChatImages(client, workspaceId, runId, images, imageBytes) {
-  const limit = await lockStorage(client, workspaceId);
-  await allowGrowth(workspaceId, limit, imageBytes);
-  for (const [index, { name, mimeType, bytes }] of images.entries()) {
+// Null slots correspond to multipart uploads. References are resolved only after
+// the session, project and workspace have been authorized and locked.
+export function orderedImages(uploads, sources) {
+  if (sources === undefined) return uploads;
+  if (!Array.isArray(sources) || sources.length > maxChatImages ||
+      sources.filter((source) => source === null).length !== uploads.length) {
+    throw new RequestError("invalidChatImage", 400);
+  }
+  let index = 0;
+  return sources.map((source) => source === null ? uploads[index++] : { source });
+}
+
+async function resolveImage(client, workspace, session, project, root, source) {
+  if (source?.kind === "history" && uuid.test(source.id ?? "")) {
+    const { rows: [row] } = await client.query(`
+      SELECT i.* FROM p1_chat_images i JOIN p1_runs r ON r.id=i.run_id AND r.workspace_id=i.workspace_id
+      WHERE i.workspace_id=$1 AND i.id=$2 AND r.session_id=$3`, [workspace, source.id, session]);
+    if (!row) throw new RequestError("notFound", 404);
+    return { name: row.name, bytes: await originalBytes(workspace, row), mimeType: row.mime_type,
+      path: row.file_path, scope: row.file_scope };
+  }
+  const path = source?.path;
+  if (typeof path !== "string" || !imageFileName(path) || !/^[a-f0-9]{64}$/.test(source.sha256)) {
+    throw new RequestError("invalidChatImage", 400);
+  }
+  let bytes;
+  if (source.kind === "project" && project && project.id === source.projectId) {
+    bytes = await readProjectBytes(root, path, maxChatImageBytes);
+  } else if (source.kind === "workspace") {
+    bytes = await downloadWorkspaceFile(workspace, path);
+  } else throw new RequestError("notFound", 404);
+  if (imageHash(bytes) !== source.sha256) throw new RequestError("imageSourceChanged", 409);
+  const [image] = await validateChatImages([new File([bytes], path.split("/").at(-1))]);
+  return { ...image, path, scope: source.kind };
+}
+
+export async function planChatImages(client, workspace, session, project, root, images) {
+  const resolved = [];
+  let total = 0;
+  for (const item of images) {
+    const image = item.bytes ? { ...item, scope: project ? "project" : "workspace" }
+      : await resolveImage(client, workspace, session, project, root, item.source);
+    total += image.bytes.length;
+    if (total > maxChatImageTotalBytes) throw new RequestError("chatImageTooLarge", 413);
+    resolved.push(image);
+  }
+  const { rows: [{ date }] } = await client.query("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date::text AS date");
+  return planImageFiles(workspace, root, date, resolved);
+}
+
+export async function storeChatImages(client, workspaceId, runId, images) {
+  for (const [index, image] of images.entries()) {
     await client.query(`
-      INSERT INTO p1_chat_images(run_id, workspace_id, position, name, mime_type, bytes)
-      VALUES ($1, $2, $3, $4, $5, $6)`, [runId, workspaceId, index + 1, name, mimeType, bytes]);
+      INSERT INTO p1_chat_images(run_id, workspace_id, position, name, mime_type, sha256, byte_size, file_scope, file_path)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [runId, workspaceId, index + 1, image.name,
+      image.mimeType, image.sha256, image.bytes.length, image.scope, image.path]);
   }
 }
 
 export async function readChatImage(workspaceId, id, thumbnail = false) {
   const { rows: [image] } = await database().query(`
-    SELECT mime_type, bytes FROM p1_chat_images WHERE workspace_id=$1 AND id=$2`, [workspaceId, id]);
+    SELECT mime_type, sha256, byte_size FROM p1_chat_images WHERE workspace_id=$1 AND id=$2`, [workspaceId, id]);
   if (!image) throw new RequestError("notFound", 404);
-  const bytes = thumbnail ? await openImage(image.bytes).resize(240, 200).webp().toBuffer() : image.bytes;
+  const original = await originalBytes(workspaceId, image);
+  const bytes = thumbnail ? await openImage(original).resize(240, 200).webp().toBuffer() : original;
   return new Response(bytes, { headers: {
     "Content-Type": thumbnail ? "image/webp" : image.mime_type,
     "Content-Security-Policy": "default-src 'none'; sandbox",
@@ -72,17 +124,18 @@ export async function readChatImage(workspaceId, id, thumbnail = false) {
 
 export async function promptImages(client, workspaceId, runId) {
   const { rows } = await client.query(`
-    SELECT mime_type, bytes FROM p1_chat_images WHERE workspace_id=$1 AND run_id=$2 ORDER BY position`,
+    SELECT mime_type, sha256, byte_size FROM p1_chat_images WHERE workspace_id=$1 AND run_id=$2 ORDER BY position`,
   [workspaceId, runId]);
   // Only the normalized copy enters model traffic and the resumable Pi session.
   const result = [];
   for (const row of rows) {
-    const image = openImage(row.bytes).resize(3072, 3072, { fit: "inside", withoutEnlargement: true });
+    const original = await originalBytes(workspaceId, row);
+    const image = openImage(original).resize(3072, 3072, { fit: "inside", withoutEnlargement: true });
     let mimeType = row.mime_type;
     let bytes = await (mimeType === "image/png" ? image.png() : image.jpeg({ quality: 90 })).toBuffer();
     if (bytes.length > 2 * 1024 * 1024) {
       mimeType = "image/jpeg";
-      bytes = await openImage(row.bytes).resize(2048, 2048, { fit: "inside", withoutEnlargement: true })
+      bytes = await openImage(original).resize(2048, 2048, { fit: "inside", withoutEnlargement: true })
         .flatten({ background: "white" }).jpeg({ quality: 85 }).toBuffer();
     }
     result.push({ type: "image", mimeType, data: bytes.toString("base64") });

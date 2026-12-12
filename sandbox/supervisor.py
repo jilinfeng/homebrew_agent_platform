@@ -18,7 +18,6 @@ import stat
 import subprocess
 import tempfile
 import time
-import unicodedata
 import uuid
 from staging import Staging, StagingFull, ID
 from project_storage import ProjectStorage
@@ -31,7 +30,7 @@ PROBE = "/opt/workbench/verify.mjs"
 CHAT = "/opt/workbench/chat.mjs"
 TOKEN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json")
 CHAT_TOKEN = re.compile(r"([0-9a-f]{32})\.([0-9a-f]{32})\.json")
-CHAT_PROTOCOL = 5
+CHAT_PROTOCOL = 6
 CHAT_MAX = 2 * 1024 * 1024
 CHAT_START_SECONDS = 20
 MAX_SCRIPT_SLOTS = 64
@@ -82,6 +81,8 @@ def launch_args(token, input_dir, file, args, runtime, baseline=False, outside="
             (output / subdir).mkdir(mode=0o700, exist_ok=True)
         sandbox_args = ["--bind", "/run-work" if work else "/run-output/files", "/work",
                         "--bind", "/run-output/tmp", "/tmp"]
+        if (pathlib.Path(input_dir) / "memory").is_dir():
+            sandbox_args += ["--ro-bind", "/input/memory", "/memory"]
         sandbox_args += ["--bind", "/run-output/output", "/output", "--", "/usr/local/bin/node", file]
         service = "chat"
     else:
@@ -325,6 +326,30 @@ def chat_reply(process, request, seconds):
     raise RuntimeError("Sandbox exchange did not complete")
 
 
+def prepare_memory(input_dir, payload):
+    # input_dir is a fresh per-run directory, never a path supplied by the agent.
+    groups = payload.get("memories")
+    if groups is None:
+        return
+    if not isinstance(groups, dict) or len(json.dumps(groups, ensure_ascii=False).encode()) > 512 * 1024:
+        raise ValueError("Invalid memory snapshot")
+    for scope, entries in groups.items():
+        if scope not in ("personal", "project") or (scope == "project" and not payload.get("project")):
+            raise ValueError("Invalid memory scope")
+        if not isinstance(entries, dict) or len(entries) > 6:
+            raise ValueError("Invalid memory entries")
+        root = pathlib.Path(input_dir) / "memory" / scope
+        (root / "entries").mkdir(parents=True, mode=0o700)
+        lines = ["# Memory", ""]
+        for uid, content in entries.items():
+            if not ID.fullmatch(uid) or not isinstance(content, str) or len(content.encode()) > 20 * 1024:
+                raise ValueError("Invalid memory file")
+            (root / "entries" / (uid + ".md")).write_text(content, encoding="utf-8")
+            title = content.split("\n", 1)[0].strip("# ").replace("[", "").replace("]", "")
+            lines.append(f"- [{title}](entries/{uid}.md)")
+        (root / "MEMORY.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def work_location(payload):
     project = payload.get("project")
     if project is None:
@@ -339,49 +364,12 @@ def work_location(payload):
     if payload.get("git") is True:
         directory = directory / "worktrees" / session
     directory /= "files"
-    relative = payload.get("workDir", "")
-    if not isinstance(relative, str) or len(relative) > 512:
-        raise ValueError("Invalid work directory")
-    parts = relative.split("/") if relative else []
-    if len(parts) > 24 or any(
-        not 1 <= len(part) <= 120 or part.lower() in (".", "..", ".git") or any(
-            char not in "_. -" and unicodedata.category(char)[0] not in "LN" for char in part
-        ) for part in parts
-    ):
-        raise ValueError("Invalid work directory")
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(directory, flags)
-    try:
-        for part in parts:
-            child = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        if parts:
-            # A hard link made by a previous root-level run could alias a sibling file.
-            # Admission permits only one sandbox for the account during this check and mount.
-            remaining = 4096
-
-            def check_tree(folder, depth):
-                nonlocal remaining
-                with os.scandir(folder) as entries:
-                    for entry in entries:
-                        remaining -= 1
-                        if remaining < 0 or depth > 24:
-                            raise ValueError("Work directory is too large")
-                        info = entry.stat(follow_symlinks=False)
-                        if stat.S_ISDIR(info.st_mode):
-                            child = os.open(entry.name, flags, dir_fd=folder)
-                            try:
-                                check_tree(child, depth + 1)
-                            finally:
-                                os.close(child)
-                        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                            raise ValueError("Work directory contains a linked or unsupported file")
-
-            check_tree(fd, 0)
-    finally:
-        os.close(fd)
-    return directory.joinpath(*parts)
+    if payload.get("workDir", "") != "":
+        raise ValueError("Only the project root can be mounted")
+    # ProjectStorage.prepare checks the tree for unsafe links before copying it.
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    os.close(fd)
+    return directory
 
 
 def handle_chat(run, request, response, sessions, closed, staging):
@@ -430,10 +418,15 @@ def handle_chat(run, request, response, sessions, closed, staging):
                 directory = tempfile.TemporaryDirectory(prefix="p5-chat-input-")
                 project = None
                 try:
+                    prepare_memory(directory.name, payload)
                     runtime = limit_value(limits, "durationMs", 180000, 1, 900000) / 1000
                     if work:
                         project = project_storage(staging, payload["workspace"], run_id, work)
-                        project.prepare(storage_value(payload, "storageBytes"))
+                        try:
+                            project.prepare(storage_value(payload, "storageBytes"))
+                        except ValueError:
+                            answer = {"status": "invalidWorkDirectory"}
+                            raise
                     launch = launch_args(chat_name(run), directory.name, CHAT, (), runtime,
                                          output=output, work=project.path if project else None, limits=limits)
                     started = time.time()

@@ -34,6 +34,7 @@ export function modelProfile(name, env = process.env, thinkingLevel) {
     return {
       provider: "deepseek",
       id: "deepseek-flash",
+      baseUrl: "https://api.deepseek.com",
       apiKey: env.DEEPSEEK_API_KEY,
       keyName: "DEEPSEEK_API_KEY",
       thinkingLevel: thinkingLevel ?? defaultThinkingLevels.deepseek,
@@ -108,7 +109,7 @@ export async function createWorker({
   if (usageMeter || profile.authorize) {
     for (const name of ["stream", "streamSimple"]) {
       const stream = runtime[name].bind(runtime);
-      runtime[name] = usageMeter ? (model, context, options) => usageMeter.modelStream(stream, model, context, options, profile.authorize)
+      runtime[name] = usageMeter ? (model, context, options) => usageMeter.modelStream(stream, model, context, options, profile.authorize, profile.prepareContext)
         : (model, context, options) => stream(model, context, {
         ...options,
         async transformHeaders(headers) {

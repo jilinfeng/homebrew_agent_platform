@@ -15,6 +15,7 @@ async function workspaceTarget(workspace, name) {
 }
 
 export async function reviewAction(run, tool, args, review, forced = false) {
+  if (tool === "memory_edit") return review.memory(args);
   if (tool === "bash") return { baseline: await review.fingerprint() };
   if (tool === "write_workspace_file" || tool === "save_workspace_file") {
     const before = await workspaceTarget(run.workspace_id, args.name);
@@ -72,11 +73,11 @@ export function approvalOutcome(approval, outcome) {
 
 export async function storeApproval({ client, run, runDir, manager, tool, args, callId, target, saved, replaces }) {
   const id = randomUUID();
-  const approval = { id, tool, args, callId, projectId: run.project_id, workspaceId: run.workspace_id, workDir: run.work_dir,
+  const approval = { id, tool, args, callId, projectId: run.project_id, workspaceId: run.workspace_id,
     expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     ...(replaces && { replaces: replaces.id }),
     ...(Object.hasOwn(target, "before") && { before: target.before }),
-    ...(tool === "save_workspace_file" && { content: target.content }),
+    ...(["memory_edit", "save_workspace_file"].includes(tool) && { content: target.content }),
     saved: { ...saved, baseline: target.baseline } };
   // Pi can append abort messages after we yield. Preserve the exact pre-effect transcript.
   await saveTranscript(manager, runDir, id + ".jsonl");

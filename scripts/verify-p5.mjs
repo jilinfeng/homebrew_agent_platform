@@ -1,3 +1,4 @@
+import { testMemory } from "./verify-memory.mjs";
 import { testChatImages } from "./verify-chat-images.mjs";
 import { testOperations } from "./verify-operations.mjs";
 import { evaluate, recordCase } from "./evaluation-report.mjs";
@@ -304,7 +305,13 @@ try {
 console.log("RLS, connection reuse and composite foreign keys passed with both database roles");
 recordCase("workspaceIsolation", "passed");
 await sandboxQuota();
-await testChatImages({ http, json, ownerA, ownerB, ownerCookie: sessions.get(ownerA.account) });
+const imageFixtureDb = new pg.Client();
+await imageFixtureDb.connect();
+try {
+  await testChatImages({ http, json, ownerA, ownerB, ownerCookie: sessions.get(ownerA.account), fixtureDb: imageFixtureDb });
+} finally {
+  await imageFixtureDb.end();
+}
 
 const queued = await chat(ownerA.account, "queued cancellation");
 await http(`${api}/runs/${queued.runId}/cancel`, { ...ownerB, data: {}, expect: 404 });
@@ -412,6 +419,7 @@ try {
     sessions.set("ops", cookie.split(";")[0]);
     await http("/api/admin/workspaces", { account: "ops" });
   };
+  await testMemory({ http, json, chat, chatRun, eventually, ownerA, ownerB });
   await evaluate("approvalRecovery", (onEvaluationRun) => testToolApprovals({
     http, json, chat, chatRun, eventually, ownerA, ownerB, workspaceId: a.workspaceId, onEvaluationRun,
     authenticateOperator, restart: async () => {

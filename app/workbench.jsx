@@ -139,7 +139,26 @@ function SearchDialog({ onClose, onSelect, locale, copy, api }) {
   );
 }
 
-function Composer({ draft, inputRef, generating, busy, model, models, modelReady, onModel, thinkingLevel, onThinkingLevel,
+function MemoryRefs({ refs, projectId, locale }) {
+  const [entries, setEntries] = useState([]);
+  const zh = locale === "zh-CN";
+  return <details className="turn-detail" onToggle={async (event) => {
+    if (!event.currentTarget.open) { setEntries([]); return; }
+    const url = "/api/capabilities/memory";
+    const groups = await Promise.all([requestApi(url), ...(projectId ? [requestApi(url + "?projectId=" + projectId)] : [])]).catch(() => []);
+    setEntries(groups.flat());
+  }}>
+    <summary>{zh ? "本轮注入的记忆" : "Memories in context"} · {refs.length}</summary>
+    {refs.map((ref) => {
+      const item = entries.find((m) => m.id === ref.id && m.revision === ref.revision);
+      return <p key={ref.id}>{ref.scope === "project" ? (zh ? "项目" : "Project") : (zh ? "个人" : "Personal")}
+        {" · "}{item?.title ?? (zh ? "原版本不可用" : "Version unavailable")} · v{ref.revision}
+        {item && <small> · {item.summary || item.content}</small>}</p>;
+    })}
+  </details>;
+}
+
+function Composer({ temporary, onTemporary, locale, draft, inputRef, generating, busy, model, models, modelReady, onModel, thinkingLevel, onThinkingLevel,
   approvalMode, onApprovalMode, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy,
   locationControl, artifactControls,
   images, onImages, onRemoveImage, imageModelReady, visionModel, hasHistoricalImages }) {
@@ -196,6 +215,11 @@ function Composer({ draft, inputRef, generating, busy, model, models, modelReady
         <div className="composer-context">
           <AddArtifact compact {...artifactControls} skillPicker={skillPicker} onImages={() => imagePicker.current.click()} />
           {locationControl}
+          {(onTemporary || temporary) && <button type="button" className="automation-button" disabled={!onTemporary || busy}
+            title={locale === "zh-CN" ? "不读写记忆，聊天记录仍保存" : "No memory access. Chat history is still saved."}
+            aria-pressed={temporary} onClick={() => onTemporary(!temporary)}>
+            {locale === "zh-CN" ? (temporary ? "临时会话 ✓" : "临时会话") : (temporary ? "Temporary ✓" : "Temporary")}
+          </button>}
         </div>
         <div className="composer-actions">
           <WorkbenchPicker allowReselect label={copy.model} value={model} icon={<i className="composer-model-indicator" aria-hidden="true" />}
@@ -357,13 +381,13 @@ function SourceLink({ href, children }) {
 
 const markdownComponents = { a: SourceLink, img: ({ alt }) => alt };
 
-function workFileLink(href, workDir) {
+function workFileLink(href, linkBase) {
   try {
     const url = decodeURIComponent(href);
     const path = url.startsWith("/work/") ? url.slice(6) : url.replace(/^\.\//, "");
     const parts = path.split("/");
     if (!parts.every((part) => /^(?!\.{1,2}$)(?!\.git$)[\p{L}\p{N}_. -]{1,120}$/iu.test(part))) return null;
-    return { name: parts.at(-1), path: [workDir, path].filter(Boolean).join("/") };
+    return { name: parts.at(-1), path: [linkBase, path].filter(Boolean).join("/") };
   } catch {
     return null;
   }
@@ -505,11 +529,10 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
     const id = new URLSearchParams(location.search).get("artifact");
     return { open: Boolean(id), selection: id ? { id } : null };
   });
-  const [workDir, setWorkDir] = useState(null);
   const [inputArtifacts, setInputArtifacts] = useState([]);
   // File objects stay in this signed-in workspace, never in browser storage.
   const draftKey = activeId ?? ("new/" + (newProject?.id ?? ""));
-  const { text: draft = "", images = [], modelChoice } = drafts.get(draftKey) ?? {};
+  const { text: draft = "", images = [], modelChoice, temporary = false } = drafts.get(draftKey) ?? {};
   const visionModel = models.find(([, , configured, imageInput]) => configured && imageInput);
   const manualModel = models.find(([id, , configured]) => id === modelChoice && configured);
   const previousModel = current?.runs.at(-1)?.model;
@@ -522,7 +545,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
     setDrafts((previous) => {
       const next = new Map(previous);
       const value = { ...next.get(draftKey), ...patch };
-      if (value.text || value.images?.length || value.modelChoice) next.set(draftKey, value);
+      if (value.text || value.images?.length || value.modelChoice || value.temporary) next.set(draftKey, value);
       else next.delete(draftKey);
       return next;
     });
@@ -626,7 +649,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
               target: reviewed.args.name ?? reviewed.args.command, outcome: event.approvalOutcome });
             return { ...run, seq, answer: (event.resetOutput?.answer ?? run.answer) + (event.delta ?? ""),
               thinking: (event.resetOutput?.thinking ?? run.thinking ?? "") + (event.thinkingDelta ?? ""),
-              status: event.status || run.status,
+              memoryRefs: event.memoryRefs ?? run.memoryRefs, status: event.status || run.status,
               approvalState: event.status && !activeStatuses.includes(event.status) ? null :
                 event.approval ? "waitingApproval" : event.approvalDecision === "approve" ? "resuming" : run.approvalState,
               approvalDecision: event.approval !== undefined ? null : event.approvalDecision ?? run.approvalDecision,
@@ -706,7 +729,6 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
     setNewProject(null);
     setSkillVersionId("");
     setApprovalChoice(null);
-    setWorkDir(null);
     setInputArtifacts([]);
     setDragging(false);
     setDrawer({ open: false, selection: null });
@@ -757,18 +779,19 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
       const runId = clientUUID();
       const data = {
         id, runId, model, prompt, locale, skillVersionId: skillVersionId || null, thinkingLevel: thinkingByModel[model],
-        projectId: !activeId ? newProject?.id : undefined,
-        workDir: chosenWorkDir, artifactIds: inputArtifacts.map(({ id }) => id), approvalMode,
+        temporary: !activeId ? temporary : undefined, projectId: !activeId ? newProject?.id : undefined,
+        artifactIds: inputArtifacts.map(({ id }) => id), approvalMode,
       };
       if (images.length) {
         const body = new FormData();
+        data.imageSources = images.map(({ file }) => file.reference ?? null);
         body.set("message", JSON.stringify(data));
-        for (const { file } of images) body.append("images", file);
+        for (const { file } of images) if (!file.reference) body.append("images", file);
         await api("/api/chat", { method: "POST", body });
       } else {
         await api("/api/chat", { data });
       }
-      updateDraft({ text: "", images: [], modelChoice: null });
+      updateDraft({ text: "", images: [], modelChoice: null, temporary: false });
       if (selection.current === selectionAtSend) {
         if (!activeId) {
           setActiveId(id);
@@ -867,21 +890,18 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
   const runCopy = executionCopy[locale];
   const chatProject = chatSandbox && current?.projectId && projectDirectory.items.find(({ id }) => id === current.projectId);
   const project = chatProject || (!activeId && newProject) || null;
-  const chosenWorkDir = activeRun?.workDir ?? workDir ?? current?.runs.at(-1)?.workDir ?? "";
   const chatScreen = !projectsOpen && !automationOpen && !capabilitiesOpen && !notificationsOpen;
   const busy = sending || Boolean(activeRun) || Boolean(activeId && !current);
   const projectSelection = chatSandbox && !activeId && {
     ...projectDirectory,
     choose: (id) => {
       setNewProject(projectDirectory.items.find((item) => item.id === id) ?? null);
-      setWorkDir(null);
       setInputArtifacts([]);
       if (drawer.open) setDrawer({ open: true, selection: null });
     },
   };
   const locationControl = (projectSelection || project) && <ComposerLocation locale={locale}
-    project={project} selection={projectSelection} workDir={chosenWorkDir} disabled={busy}
-    onDirectory={() => setDrawer({ open: true, choosing: true, selection: null })}
+    project={project} selection={projectSelection} disabled={busy}
     onFiles={() => setFilesOpen(true)} onProject={() => showProjects()} />;
   const artifactControls = {
     api, locale, project: project?.id, value: inputArtifacts, onChange: setInputArtifacts, disabled: busy,
@@ -892,7 +912,8 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
     addImages([file]);
     if (drawer.open) closeArtifact();
   } : null;
-  const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)}
+  const composer = <Composer locale={locale} temporary={activeId ? !!current?.temporary : temporary}
+    onTemporary={activeId ? null : (temporary) => updateDraft({ temporary })} draft={draft} inputRef={inputRef} generating={Boolean(activeRun)}
     locationControl={locationControl}
     busy={busy} model={model} models={models} modelReady={modelReady} onModel={(modelChoice) => updateDraft({ modelChoice })}
     artifactControls={artifactControls}
@@ -933,8 +954,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
         <header className="topbar">
           <button type="button" className="icon-button open-nav" aria-label={copy.openNavigation} aria-expanded={navOpen} onClick={() => setNavOpen(true)}><Menu size={21} /></button>
           <div className="crumb"><span>{copy.workspace}</span><ChevronRight size={14} /><strong>{notificationsOpen ? alertsCopy.title : projectsOpen ? projectCopy[locale].title : automationOpen ? automationCopy[locale].title : capabilitiesOpen ? skillCopy.title : current?.title ?? newProject?.name ?? copy.newTaskTitle}</strong></div>
-          {chatScreen && project && <span className="topbar-working-dir" title={`${project.name} · ${chosenWorkDir || runCopy.root}`}>
-            {project.name} · {chosenWorkDir || runCopy.root}</span>}
+          {chatScreen && project && <span className="topbar-project" title={project.name}>{project.name}</span>}
           {!drawer.open && <button ref={drawerTrigger} type="button" className="icon-button" aria-label={runCopy.panel}
             title={runCopy.panel} aria-expanded={false} onClick={() => setDrawer({ open: true, selection: null })}>
             <PanelRightOpen size={18} /></button>}
@@ -946,7 +966,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
         {notificationsOpen ? <Notifications api={api} locale={locale} /> : projectsOpen ? <Projects key={workspaceId} api={api} locale={locale} directory={projectDirectory}
             currentChat={current} projectId={current?.projectId ?? newProject?.id}
             onChat={selectChat} onArtifact={showArtifact} onNew={startNew} reviewSession={reviewSession} />
-          : capabilitiesOpen ? <Capabilities api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
+          : capabilitiesOpen ? <Capabilities projects={projectDirectory.items} api={api} locale={locale} capabilities={capabilities} reload={loadCapabilities} /> : automationOpen ? (
           <AutomationPanel api={api} locale={locale} models={models}
             key={automationHighlight ?? "history"} highlight={automationHighlight} onShowAll={clearNotificationLink}
             onPreviewArtifact={showArtifact} onOpenRun={selectChat} capabilities={capabilities}
@@ -966,8 +986,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
                       <ChatImages images={run.images} copy={copy} onUse={useImage} disabled={busy} />
                       {run.prompt && <p>{run.prompt}</p>}
                     </div>
-                    {(run.workDir || run.inputs?.length > 0) && <div className="turn-inputs">
-                      {run.workDir && <small>{runCopy.directory} · {run.workDir}</small>}
+                    {(run.inputs?.length > 0) && <div className="turn-inputs">
                       {run.inputs?.map(({ id, name, sha256 }) => <button key={id} type="button" className="artifact-chip"
                         title={sha256} onClick={() => showArtifact(id)}><span>{name}</span></button>)}
                     </div>}
@@ -979,13 +998,14 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
                           {run.approvalRecords?.length > 0 && <ToolApprovalHistory records={run.approvalRecords} locale={locale} />}
                           {run.answer && <div className="assistant-answer"><ReactMarkdown remarkPlugins={[remarkGfm]}
                             components={project ? { ...markdownComponents, a: ({ href, children }) => {
-                              const file = workFileLink(href, run.workDir);
+                              const file = workFileLink(href, run.legacyLinkBase);
                               return file ? <button type="button" className="inline-file-link" onClick={() =>
-                                setDrawer({ open: true, selection: { file }, runPath: run.workDir })}>{children}</button>
+                                setDrawer({ open: true, selection: { file } })}>{children}</button>
                                 : <SourceLink href={href}>{children}</SourceLink>;
                             } } : markdownComponents}>{run.answer}</ReactMarkdown></div>}
                           {!run.approval && !run.answer && !run.thinking && activeStatuses.includes(run.status) && <span className="generating-label" role="status">{copy.generating}</span>}
                           {run.artifacts?.length > 0 && <ArtifactCards artifacts={run.artifacts} locale={locale} onPreview={showArtifact} />}
+                          {run.memoryRefs?.length > 0 && <MemoryRefs refs={run.memoryRefs} projectId={current.projectId} locale={locale} />}
                           {run.usage && <TurnUsage usage={run.usage} locale={locale} copy={copy} />}
                         </div>
                       </div>
@@ -1037,15 +1057,14 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
       {searchOpen && <SearchDialog api={api} onClose={() => setSearchOpen(false)} onSelect={selectChat} locale={locale} copy={copy} />}
       {filesOpen && <FilesDialog api={api} copy={copy} disabled={busy} onUse={useImage} onClose={() => setFilesOpen(false)} />}
       {drawer.open && <ProjectFilesDrawer key={`${activeId ?? "new"}/${project?.id ?? ""}`}
-        api={api} locale={locale} project={project} chat={current} runPath={drawer.runPath ?? chosenWorkDir}
-        choosing={chatScreen && drawer.choosing} busy={busy} onUseImage={useImage}
+        api={api} locale={locale} project={project} chat={current}
+        busy={busy} onUseImage={useImage}
         generation={`${activeRun?.id ?? ""}/${activeRun?.approval?.id ?? ""}/${activeRun?.approvalDecision ?? ""}/${revision}`}
-        selection={drawer.selection} setSelection={(value) => setDrawer((state) => ({ ...state, selection: value, choosing: false }))}
+        selection={drawer.selection} setSelection={(value) => setDrawer((state) => ({ ...state, selection: value }))}
         onClose={() => {
           closeArtifact();
           requestAnimationFrame(() => { if (document.activeElement === document.body) drawerTrigger.current?.focus(); });
         }} onReview={() => { closeArtifact(); showProjects(current?.id); }}
-        onChoose={chatScreen && !current?.automationRunId ? (path) => { setWorkDir(path); setDrawer({ open: true, selection: null }); } : null}
         onUse={automationOpen && chatSandbox ? (file) => {
           setAutomationInput(file);
           closeArtifact();

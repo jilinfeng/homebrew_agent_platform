@@ -5,6 +5,7 @@ import { ChevronRight } from "lucide-react";
 
 function approvalAction(tool, zh) {
   const labels = {
+    memory_edit: zh ? "保存记忆" : "Save memory",
     bash: zh ? "运行 Bash" : "Run Bash",
     write: zh ? "覆盖项目文件" : "Overwrite project file",
     edit: zh ? "编辑项目文件" : "Edit project file",
@@ -57,8 +58,8 @@ export function ToolApproval({ approval, decision, locale, workspaceName, decide
   const args = approval.args;
   const content = approval.content ?? args.content;
   const savingWorkspace = ["save_workspace_file", "write_workspace_file"].includes(approval.tool);
-  const projectTarget = approval.projectId && !savingWorkspace;
-  const target = projectTarget ? (zh ? "项目" : "Project") : (zh ? "工作区" : "Workspace");
+  const projectTarget = approval.projectId && !savingWorkspace && args.scope !== "personal";
+  const target = approval.tool === "memory_edit" && !projectTarget ? (zh ? "个人记忆（跨项目）" : "Personal memory (all projects)") : projectTarget ? (zh ? "项目" : "Project") : (zh ? "工作区" : "Workspace");
   async function submit(decision) {
     setSubmitted(true);
     setError("");
@@ -75,11 +76,10 @@ export function ToolApproval({ approval, decision, locale, workspaceName, decide
     <strong>{decision === "approve" ? (zh ? "正在恢复执行" : "Resuming execution") :
       decision === "reject" ? (zh ? "已拒绝，正在结束本轮" : "Rejected. Ending the run.") : (zh ? "等待人工确认" : "Approval required")}</strong>
     {approval.replaces && <p role="status">{zh
-      ? "目标文件、待保存内容或工作目录自上次确认后发生变化，请查看更新后的请求。"
-      : "The target, proposed contents, or working directory changed after your last decision. Review the updated request."}</p>}
+      ? "目标文件、待保存内容或项目文件自上次确认后发生变化，请查看更新后的请求。"
+      : "The target, proposed contents, or project files changed after your last decision. Review the updated request."}</p>}
     <p>{approvalAction(approval.tool, zh)} {args.name && <code>{args.name}</code>}</p>
     <small>{target} · {projectTarget ? approval.projectId : workspaceName}</small>
-    {projectTarget && <small>{zh ? "工作目录" : "Working directory"} · /{approval.workDir}</small>}
     {args.path && <p>{zh ? "来源文件" : "Source file"} <code>{args.path}</code></p>}
     {args.command && <pre>{args.command}</pre>}
     {approval.before != null && <details><summary>{zh ? "当前文件内容" : "Current contents"}</summary><pre>{approval.before}</pre></details>}

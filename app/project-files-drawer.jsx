@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowLeft, Check, ChevronRight, Download, FileText, Folder, FolderUp, History, Image as ImageIcon, PanelRightClose, Plus, Search, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, Check, ChevronRight, Download, FileText, Folder, FolderUp, History, Image as ImageIcon, PanelRightClose, Plus, Search, Sparkles, X } from "lucide-react";
 import { ArtifactPreview, FilePreview } from "./artifacts.jsx";
 import { imageFileName } from "../src/workbench/chat/image-limits.js";
 import { translations } from "./i18n.js";
@@ -11,35 +11,35 @@ import WorkbenchPicker from "./workbench-picker.jsx";
 export const executionCopy = {
   "zh-CN": {
     panel: "文件与产物", files: "文件", artifacts: "产物", close: "收起边栏", back: "返回列表",
-    directory: "工作目录", root: "项目根目录", temporary: "本轮使用临时目录", inside: "浏览目录",
-    choose: "设为工作目录", browse: "选择工作目录", shared: "共享版本", draft: "当前工作副本",
+    path: "项目路径", up: "返回上一级", temporary: "不归入项目", noProject: "选择项目后可浏览文件。",
+    shared: "共享版本", draft: "当前工作副本",
     diff: "审阅变更", empty: "此目录没有可浏览的文件。", artifactScope: "产物范围", latest: "最近一轮", chat: "会话历史",
     project: "项目历史", workspace: "工作区产物", noArtifacts: "暂无已发布产物。",
     busy: "运行中，等待文件更新。", loading: "正在加载…", failed: "无法访问此文件或目录。",
     fileTooLarge: "文件超过 256 KiB 的预览上限。",
-    workDirectoryMissing: "工作目录不存在，或包含不支持的文件链接。", invalidProjectPath: "请选择项目内的相对目录。",
+    workDirectoryMissing: "项目文件不可用，或包含不支持的文件链接。", invalidProjectPath: "项目路径无效。",
     inputs: "输入产物", addFile: "添加文件", addArtifact: "添加产物", addExistingArtifact: "添加已有产物", uploadFiles: "上传工作区文件", uploadImages: "上传图片",
     backToAdd: "返回添加菜单", searchArtifacts: "搜索产物文件名", noMatches: "没有匹配的产物。",
     remove: "移除", download: "下载",
     waitingApproval: "等待人工确认", resuming: "正在恢复执行", approvalOutcomeUnknown: "工具结果未知，需要人工核对",
     toolDisabled: "管理员已停用该工具，待执行的操作已停止。", details: "查看运行详情",
-    configure: "配置目录与输入", saved: "保存配置", resize: "调整边栏宽度", objective: "任务指令",
+    configure: "配置项目与输入", saved: "保存配置", resize: "调整边栏宽度", objective: "任务指令",
   },
   en: {
     panel: "Files and artifacts", files: "Files", artifacts: "Artifacts", close: "Collapse sidebar", back: "Back to list",
-    directory: "Working directory", root: "Project root", temporary: "This run uses a temporary directory", inside: "Browsing",
-    choose: "Use as working directory", browse: "Choose working directory", shared: "Shared version", draft: "Current worktree",
+    path: "Project path", up: "Up one level", temporary: "No project", noProject: "Select a project to browse files.",
+    shared: "Shared version", draft: "Current worktree",
     diff: "Review changes", empty: "There are no browsable files in this directory.", artifactScope: "Artifact scope", latest: "Latest run", chat: "Chat history",
     project: "Project history", workspace: "Workspace artifacts", noArtifacts: "No published artifacts yet.",
     busy: "Waiting for the running task to release its files.", loading: "Loading…", failed: "This file or directory is unavailable.",
     fileTooLarge: "The file exceeds the 256 KiB preview limit.",
-    workDirectoryMissing: "The working directory is missing or contains unsupported file links.", invalidProjectPath: "Choose a path inside the project.",
+    workDirectoryMissing: "Project files are missing or contain unsupported links.", invalidProjectPath: "Invalid project path.",
     inputs: "Input artifacts", addFile: "Add files", addArtifact: "Add artifact", addExistingArtifact: "Add existing artifact", uploadFiles: "Upload workspace file", uploadImages: "Upload images",
     backToAdd: "Back to add menu", searchArtifacts: "Search artifact filenames", noMatches: "No matching artifacts.",
     remove: "Remove", download: "Download",
     waitingApproval: "Waiting for approval", resuming: "Resuming execution", approvalOutcomeUnknown: "Tool result is unknown. Review required.",
     toolDisabled: "An administrator disabled this tool. The pending action was stopped.", details: "Open run details",
-    configure: "Configure directory and inputs", saved: "Save configuration", resize: "Resize sidebar", objective: "Task instructions",
+    configure: "Configure project and inputs", saved: "Save configuration", resize: "Resize sidebar", objective: "Task instructions",
   },
 };
 
@@ -71,30 +71,40 @@ function useResult(api, url, generation) {
   return result?.url === url ? result : {};
 }
 
-export function DirectoryTree({ api, project, session, root, generation, copy, onFile, onChoose }) {
-  const url = projectURL(project, "directory", session, root);
+function parentFolder(path) {
+  return path.split("/").slice(0, -1).join("/");
+}
+
+function DirectoryBrowser({ api, project, session, folder, generation, copy, onFile, navigate }) {
+  const url = projectURL(project.id, "directory", session, folder);
   const { data, error } = useResult(api, url, generation);
-  const [expanded, setExpanded] = useState({});
+  const parts = folder ? folder.split("/") : [];
   return <>
+    <nav className="drawer-path" aria-label={copy.path}>
+      {folder && <button type="button" className="icon-button" aria-label={copy.up} title={copy.up}
+        onClick={() => navigate(parentFolder(folder))}><ArrowUp size={16} /></button>}
+      <ol>
+        {[project.name, ...parts].map((name, index) => {
+          const path = parts.slice(0, index).join("/");
+          return <li key={path}>
+            {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
+            {path === folder ? <strong aria-current="page">{name}</strong>
+              : <button type="button" onClick={() => navigate(path)}>{name}</button>}
+          </li>;
+        })}
+      </ol>
+    </nav>
     {error && <p role="status">{error === "busy" ? copy.busy : copy.failed}</p>}
     {!data && !error && <p role="status">{copy.loading}</p>}
-    {data && <>
-      {onChoose && <button type="button" className="artifact-action" onClick={() => onChoose(root)}>
-        {copy.choose} · {root || copy.root}</button>}
-      {data.entries.length === 0 && <p>{copy.empty}</p>}
-      <ul className="drawer-tree">
-        {data.entries.filter(({ directory }) => directory || onFile).map((entry) => <li key={entry.path}>
-          {entry.directory ? <>
-            <button className="drawer-entry" type="button" aria-expanded={Boolean(expanded[entry.path])}
-              onClick={() => setExpanded({ ...expanded, [entry.path]: !expanded[entry.path] })}>
-              <ChevronRight size={14} /><Folder size={15} /><span>{entry.name}</span>
-            </button>
-            {expanded[entry.path] && <DirectoryTree {...{ api, project, session, generation, copy, onFile, onChoose }} root={entry.path} />}
-          </> : <button className="drawer-entry" type="button" onClick={() => onFile(entry)}>
-            {imageFileName(entry.name) ? <ImageIcon size={15} /> : <FileText size={15} />}<span>{entry.name}</span></button>}
-        </li>)}
-      </ul>
-    </>}
+    {data && (data.entries.length ? <ul className="drawer-tree">
+      {data.entries.map((entry) => <li key={entry.path}>
+        <button className="drawer-entry" type="button" onClick={() => entry.directory ? navigate(entry.path) : onFile(entry)}>
+          {entry.directory ? <Folder size={16} /> : imageFileName(entry.name) ? <ImageIcon size={16} /> : <FileText size={16} />}
+          <span>{entry.name}</span>
+          {entry.directory && <ChevronRight size={14} aria-hidden="true" />}
+        </button>
+      </li>)}
+    </ul> : <p className="drawer-empty">{copy.empty}</p>)}
   </>;
 }
 
@@ -259,8 +269,8 @@ function Published({ runs, api, project, locale, scope, generation, onArtifact }
   </section>);
 }
 
-export function ProjectFilesDrawer({ api, locale, project, chat, runPath, choosing, busy, generation,
-  selection, setSelection, onClose, onChoose, onUse, onUseImage, onReview, markdownComponents }) {
+export function ProjectFilesDrawer({ api, locale, project, chat, busy, generation,
+  selection, setSelection, onClose, onUse, onUseImage, onReview, markdownComponents }) {
   const copy = executionCopy[locale];
   const [tab, setTab] = useState("files");
   const panel = useRef(null);
@@ -270,11 +280,15 @@ export function ProjectFilesDrawer({ api, locale, project, chat, runPath, choosi
     try { return Math.max(300, Math.min(750, Number(localStorage.getItem("workbench:right-drawer")) || 440)); }
     catch { return 440; }
   });
-  const shownTab = selection?.id ? "artifacts" : choosing || selection?.file ? "files" : tab;
+  const shownTab = selection?.id ? "artifacts" : selection?.file ? "files" : tab;
   const artifactScope = scope ?? (chat ? "latest" : "catalog");
   const session = project?.git && !shared ? chat?.id : undefined;
-  const root = choosing ? "" : runPath;
-  const canChoose = project && !busy && onChoose && (choosing || (!shared && !selection));
+  const [folder, setFolder] = useState("");
+  function showTab(next) {
+    if (selection?.file) setFolder(parentFolder(selection.file.path));
+    setSelection(null);
+    setTab(next);
+  }
   function resize(value) {
     const size = Math.max(300, Math.min(750, value));
     setWidth(size);
@@ -284,15 +298,16 @@ export function ProjectFilesDrawer({ api, locale, project, chat, runPath, choosi
     const escape = (event) => {
       if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
       if (selection) {
-        setTab(shownTab);
-        setSelection(null);
+        showTab(shownTab);
+      } else if (shownTab === "files" && folder) {
+        setFolder(parentFolder(folder));
       } else {
         onClose();
       }
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, [selection, setSelection, onClose, shownTab]);
+  }, [selection, setSelection, onClose, shownTab, folder]);
   useEffect(() => {
     const previous = document.activeElement;
     panel.current?.querySelector(".drawer-top button")?.focus({ preventScroll: true });
@@ -316,26 +331,17 @@ export function ProjectFilesDrawer({ api, locale, project, chat, runPath, choosi
           <PanelRightClose size={18} /></button></header>
       <nav className="drawer-tabs">
         {["files", "artifacts"].map((item) => <button type="button" key={item} className="automation-button"
-          aria-pressed={shownTab === item} onClick={() => { setSelection(null); setTab(item); }}>{copy[item]}</button>)}
+          aria-pressed={shownTab === item} onClick={() => showTab(item)}>{copy[item]}</button>)}
       </nav>
       <div className="drawer-content">
-        {selection && <button className="artifact-action" type="button" onClick={() => {
-          setTab(shownTab);
-          setSelection(null);
-        }}><ArrowLeft size={15} />{copy.back}</button>}
+        {selection && <button className="artifact-action" type="button" onClick={() => showTab(shownTab)}><ArrowLeft size={15} />{copy.back}</button>}
         {shownTab === "files" && (project ? <>
-          <div className="drawer-file-heading"><strong>{project.name}</strong>
-            <small>{copy.directory} · {runPath || copy.root}</small>
-            {choosing && <small>{copy.inside} · {copy.root}</small>}
-          </div>
           {project.git && chat && <div className="artifact-actions">
-            <button type="button" className="artifact-action" onClick={() => { setShared(!shared); setSelection(null); }}>{shared ? copy.draft : copy.shared}</button>
+            <button type="button" className="artifact-action" onClick={() => { setShared(!shared); showTab("files"); setFolder(""); }}>{shared ? copy.draft : copy.shared}</button>
             <button type="button" className="artifact-action" onClick={onReview}>{copy.diff}</button>
           </div>}
-          <div hidden={Boolean(selection?.file)} key={`${project.id}/${session ?? ""}/${root}`}>
-            <DirectoryTree api={api} project={project.id} session={session} root={root} generation={generation}
-              copy={copy} onFile={(file) => setSelection({ file })} onChoose={canChoose ? onChoose : null} />
-          </div>
+          {!selection?.file && <DirectoryBrowser {...{ api, project, session, folder, generation, copy }}
+            navigate={setFolder} onFile={(file) => setSelection({ file })} />}
           {selection?.file && (imageFileName(selection.file.name) ? <>
             <div className="drawer-file-heading"><strong>{selection.file.name}</strong><small>{selection.file.path}</small></div>
             <ProjectImage key={[project.id, session, selection.file.path, generation].join("/")}
@@ -343,7 +349,7 @@ export function ProjectFilesDrawer({ api, locale, project, chat, runPath, choosi
               copy={translations[locale]} onUse={onUseImage} disabled={busy} />
           </> : <ProjectFilePreview key={selection.file.path} project={project.id}
             {...{ api, session, locale, markdownComponents, copy, generation }} file={selection.file} />)}
-        </> : <p>{copy.temporary}</p>)}
+        </> : <p>{copy.noProject}</p>)}
         {shownTab === "artifacts" && (selection?.id ? <ArtifactPreview key={selection.id} id={selection.id}
           api={api} locale={locale} onUse={onUse} markdownComponents={markdownComponents} /> : <>
           <WorkbenchPicker label={copy.artifactScope} value={artifactScope} onChange={setScope}

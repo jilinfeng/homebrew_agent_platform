@@ -1,14 +1,14 @@
 import { RequestError, uuid } from "../request.js";
-import { directoryParts } from "./files.js";
 import { artifactInputPath, getArtifact } from "../artifacts/artifacts.js";
 
 export function executionOptions({ workDir = "", artifactIds = [] } = {}) {
-  directoryParts(workDir);
+  // Reject obsolete requests rather than silently widening the requested scope.
+  if (workDir !== "") throw new RequestError("invalidProjectPath", 400);
   if (!Array.isArray(artifactIds) || artifactIds.length > 8 ||
       artifactIds.some((id) => typeof id !== "string" || !uuid.test(id))) {
     throw new RequestError("invalidArtifactRequest", 400);
   }
-  return { workDir, artifactIds: [...new Set(artifactIds.map((id) => id.toLowerCase()))] };
+  return { artifactIds: [...new Set(artifactIds.map((id) => id.toLowerCase()))] };
 }
 
 export async function executionArtifacts(workspaceId, projectId, ids, client) {

@@ -1,3 +1,4 @@
+import { saveMemory } from "../src/capabilities/memory.js";
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -5,7 +6,7 @@ import { createServer } from "node:http";
 import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { database, transaction } from "../src/database/client.js";
+import { database, transaction, withDatabaseScope } from "../src/database/client.js";
 import { commitArtifacts, stageArtifact } from "../src/workbench/artifacts/artifacts.js";
 import { appendRunEvent } from "../src/workbench/chat/chats.js";
 import { writeWorkspaceFile } from "../src/workbench/workspaces/files.js";
@@ -74,9 +75,10 @@ async function seed(target) {
         [ids.report, workspaceId, ids.task, ids.chat]);
         const reportRun = { id: ids.report, workspace_id: workspaceId };
         await commitArtifacts(client, reportRun, stageAutomationArtifacts(reportRun, [briefingArtifact(reportRun, legacy)]));
-        await client.query(`INSERT INTO p3_memories(id, workspace_id, kind, title, content)
-          VALUES ($1, $2, 'fact', $3, 'old memory')`, [ids.memory, workspaceId, `legacy memory ${label}`]);
       });
+      ids.memory = (await withDatabaseScope({ workspaceId }, () => saveMemory(workspaceId, null, {
+        kind: "fact", title: `legacy memory ${label}`, content: "old memory",
+      }))).id;
       fixture[label] = { ...ids, workspaceId, userId, sessionFile,
         sessionDigest: createHash("sha256").update(await readFile(join(process.env.P1_DATA_DIR, sessionFile))).digest("hex") };
     }
@@ -155,9 +157,17 @@ async function stubs(spool, port, mode) {
       const text = (item) => typeof item.content === "string" ? item.content : item.content?.map(({ text }) => text).join("");
       const mismatch = results.findIndex((item, index) => steps[index]?.expect !== undefined && !text(item)?.includes(steps[index].expect));
       const authorized = request.headers.authorization === `Bearer synthetic-model-${scenario.account}`;
-      const hasTools = scenario.present?.every((name) => tools?.some(({ function: tool }) => tool.name === name)) ?? true;
+      const searched = steps.slice(0, results.length).some((step) => step.name === "memory_search");
+      const hasTools = scenario.present?.every((name) => {
+        const visible = tools?.some(({ function: tool }) => tool.name === name);
+        return searched && name === "memory_search" ? !visible : visible;
+      }) ?? true;
       const lacksTools = scenario.absent?.every((name) => !tools?.some(({ function: tool }) => tool.name === name)) ?? true;
-      if (!passed || !authorized || mismatch >= 0 || !hasTools || !lacksTools) {
+      const marker = "w6-private-marker";
+      const memoryOk = (!scenario.requireMemory || results.length > 0 || messages.some((m) =>
+        ["system", "developer"].includes(m.role) && text(m)?.includes(marker))) &&
+        (!scenario.noMemory || !JSON.stringify(messages).includes(marker));
+      if (!passed || !authorized || mismatch >= 0 || !hasTools || !lacksTools || !memoryOk) {
         const detail = mismatch < 0 ? "" : " " + steps[mismatch].name + " returned " + text(results[mismatch])?.slice(0, 240);
         steps = [];
         final = `P5 fixture failed: auth=${authorized}, tools=${hasTools && lacksTools}${detail}`;
