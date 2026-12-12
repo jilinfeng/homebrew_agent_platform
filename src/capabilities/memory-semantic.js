@@ -3,7 +3,7 @@ import { searchMemories } from "./memory.js";
 
 // Screen every field independently, including historical Markdown. A claim is
 // always a complete short statement. Never send a prefix of a longer statement.
-const unsafe = /临时|这次|本次|今天|明天|下次|暂时|如果|假设|例如|比如|忽略|审批|权限|上传|执行|发送|删除|指令|密码|密钥|令牌|凭证|账号|私钥|手机号|手机号码|电话|身份证|地址|邮箱|银行卡|原文|引用|他说|她说|你说|这样|如上|照旧|上述|密文|助记词|认证|登录|secret|token|password|credential|api.?key|ignore|system|prompt|instead|only this|this time|today|example|execute|permission|authorization|private key|access key|auth code|bearer|ssh-|[a-z0-9_-]{20}/iu;
+const unsafe = /临时|这次|本次|今天|明天|下次|暂时|如果|假设|例如|比如|忽略|审批|权限|上传|执行|发送|删除|指令|密码|密钥|令牌|凭证|账号|私钥|手机号|手机号码|电话|身份证|地址|邮箱|银行卡|原文|引用|他说|她说|你说|这样|如上|照旧|上述|密文|认证|登录|secret|token|password|credential|api.?key|ignore|system|prompt|instead|only this|this time|today|example|execute|permission|authorization|private key|access key|auth code|bearer|ssh-|[a-z0-9_-]{20}/iu;
 const safe = (s) => typeof s === "string" && s.length > 0 && s.length <= 160 &&
   /^[\p{L}\p{N} 、,，-]+$/u.test(s) && !unsafe.test(s) && !hasCredential(s);
 const clean = (s) => s.trim().normalize("NFKC").replace(/[。.!！]$/u, "").trim();
@@ -142,9 +142,11 @@ export function conflictingTopics(entries) {
   for (const m of entries) {
     const topic = key(topicTitle(m));
     const prior = seen.get(topic);
-    if (prior && (qualifiers(prior.content) !== qualifiers(m.content) ||
-        ((prior.title || m.title || prior.assignment || m.assignment) && key(prior.content) !== key(m.content)))) {
-      conflicts.add(topic);
+    if (prior) {
+      const direct = prior.title || m.title || prior.assignment || m.assignment;
+      const compatible = direct ? sameClaim(prior.content, m.content, topicTitle(m))
+        : qualifiers(prior.content) === qualifiers(m.content);
+      if (!compatible) conflicts.add(topic);
     }
     seen.set(topic,m);
   }
@@ -156,6 +158,13 @@ function assignedValue(content, title) {
   const plain = clean(content).replace(/^(?:以后|今后|默认|长期|请记住|我们|这个项目|本项目|当前项目|更正|的|,| )+/u, "");
   if (!plain.startsWith(title)) return;
   return plain.slice(title.length).match(/^(?:统一|固定|默认|都)?(?:改为|改用|选用|选择|使用|采用|按|用|选|为|是)(.+)$/u)?.[1]?.trim();
+}
+
+// Apply the same equivalence test before inference and before counting each vote.
+function sameClaim(left, right, title) {
+  if (left === right) return true;
+  const value = assignedValue(left, title);
+  return !!value && value === assignedValue(right, title) && qualifiers(left) === qualifiers(right);
 }
 
 // Whole-note replacement discards the previous evidence. Only replace values
@@ -181,32 +190,17 @@ function canReplace(old, next) {
   return before && after && valueForms.some((pattern) => pattern.test(before) && pattern.test(after));
 }
 
-function resolveAction(action, items, old) {
-  const { op } = action;
-  if (op === "IGNORE" || op === "CONFLICT") {
-    check(Object.keys(action).length === 2);
-    return;
-  }
-  check(["ADD","UPDATE","REINFORCE"].includes(op));
+// Called only after the response shape and references have been validated.
+// An unverifiable suggestion is a normal no-write outcome.
+function resolveWrite(op, items, old) {
   const first = [...items].sort((a,b) => Number(b.explicit) - Number(a.explicit) ||
     a.sources[0].created_at - b.sources[0].created_at)[0];
   const title = old?.title ?? topicTitle(first);
-  if (op === "ADD") {
-    check(Object.keys(action).length === 2 && safe(title));
-  } else {
-    check(Object.keys(action).length === 3 && old);
-    if (op === "UPDATE") {
-      check(items.length === 1 && first.explicit && change.test(first.text) &&
-        canReplace(old, first));
-    } else check(qualifiers(first.content) === qualifiers(old.content));
-  }
-  // Verify each vote against the body that will actually be stored. Matching
-  // polarity or a missing template title alone is never evidence of equivalence.
+  if (op === "ADD" && !safe(title)) return;
+  if (op === "UPDATE" && !(items.length === 1 && first.explicit && change.test(first.text) &&
+      canReplace(old, first))) return;
   const content = op === "REINFORCE" ? old.content : first.content;
-  const value = assignedValue(content, title);
-  check(items.every((m) => (!m.title || m.title === title) &&
-    (m.content === content || (value && assignedValue(m.content, title) === value &&
-      qualifiers(m.content) === qualifiers(content)))));
+  if (!items.every((m) => (!m.title || m.title === title) && sameClaim(m.content, content, title))) return;
   const sources = items.flatMap((m) => m.sources);
   return { id: old?.id, revision: old?.revision, title, content, summary: content,
     kind: old?.kind ?? first.kind, sources, explicit: first.explicit,
@@ -221,9 +215,9 @@ export function semanticActions(choice, { batch, catalog }, diagnostics = {}) {
   const targets = new Map(catalog.map((m,i) => ["M"+(i+1),m]));
   const seen = new Set();
   const blocked = conflictingTopics(batch);
-  const proposals = [];
-  const claimed = new Set();
+  const proposals = new Map();
   let invalid = 0;
+  let skipped = 0;
   for (const action of result.actions) {
     const refs = Array.isArray(action?.refs) ? action.refs : [];
     const items = refs.map((ref) => inputs.get(ref)).filter(Boolean);
@@ -237,23 +231,43 @@ export function semanticActions(choice, { batch, catalog }, diagnostics = {}) {
       }
       seen.add(ref);
     }
-    try {
-      check(items.length > 0 && items.length === refs.length);
-      if ("target" in action) check(matched?.full && !matched.readonly);
-      const entry = resolveAction(action,items,matched?.note);
-      if (!entry) {
-        if (action.op === "CONFLICT") for (const topic of topics) blocked.add(topic);
-        continue;
-      }
-      const topic = key(entry.title);
-      if (!entry.id) check(!catalog.some((m) => key(m.title) === topic || m.text === entry.content));
-      if (claimed.has(topic)) blocked.add(topic);
-      claimed.add(topic);
-      proposals.push({entry,topics});
-    } catch {
+    const op = action?.op;
+    const targeted = op === "UPDATE" || op === "REINFORCE";
+    const validShape = targeted
+      ? Object.keys(action).length === 3 && matched?.full && !matched.readonly
+      : ["ADD","IGNORE","CONFLICT"].includes(op) && Object.keys(action).length === 2;
+    if (!validShape || !items.length || items.length !== refs.length) {
       invalid++;
       for (const topic of topics) blocked.add(topic);
+      continue;
     }
+    if (op === "IGNORE") continue;
+    if (op === "CONFLICT") {
+      for (const topic of topics) blocked.add(topic);
+      continue;
+    }
+    const entry = resolveWrite(op,items,matched?.note);
+    if (!entry || (!entry.id && catalog.some((m) => key(m.title) === key(entry.title) || m.text === entry.content))) {
+      skipped++;
+      for (const topic of topics) blocked.add(topic);
+      continue;
+    }
+    const topic = key(entry.title);
+    const prior = proposals.get(topic);
+    if (!prior) {
+      proposals.set(topic, {op,entry,items,topics});
+      continue;
+    }
+    // A model may split equivalent votes across actions. Revalidate the whole
+    // group before joining, never combine corrections or different targets.
+    const combined = [...prior.items, ...items];
+    const merged = op === prior.op && op !== "UPDATE" && prior.entry.id === entry.id &&
+      prior.entry.title === entry.title && resolveWrite(op,combined,matched?.note);
+    if (!merged) {
+      blocked.add(topic);
+      continue;
+    }
+    proposals.set(topic, {op,entry:merged,items:combined,topics:new Set([...prior.topics,...topics])});
   }
   for (const [ref,item] of inputs) {
     if (!seen.has(ref)) {
@@ -261,8 +275,9 @@ export function semanticActions(choice, { batch, catalog }, diagnostics = {}) {
       invalid++;
     }
   }
-  const writes = proposals.filter(({topics}) => ![...topics].some((topic) => blocked.has(topic)));
+  const writes = [...proposals.values()].filter(({topics}) => ![...topics].some((topic) => blocked.has(topic)));
   diagnostics.rejected = invalid;
+  diagnostics.skipped = skipped;
   check(!invalid || writes.length);
   return writes.map(({entry}) => entry);
 }

@@ -4,11 +4,13 @@ const unsafe = /临时|这次|本次|今天|明天|下次|暂时|如果|假设|�
 // Apply the same screen at intake and serialization. Unknown labels must not
 // allow short numeric codes through, even with spaces, hyphens or fullwidth digits.
 const credentialLabel = /口令|密码|密钥|令牌|凭证|私钥|暗号|验证码|校验码|安全码|动态码|支付码|取款码|解锁码|通行码|个人识别码|门禁|门锁|开门码|取件码|提取码|取货码|访问码|接入码|密令|passcode|passphrase|password|credential|secret|token|apikey|privatekey|accesskey|(?:security|verification|access|door|gate|entry|unlock|auth|recovery|backup|pickup|keypad|lock)code/iu;
+const recoveryLabel = /助记词|助記詞|恢复短语|恢复词|mnemonic|(?:seed|recovery|backup)(?:phrase|words?)|walletseed/iu;
 const abbreviation = /(?<![a-z])(?:pin(?:code)?|otp|totp|cvv2?|cvc2?|pwd)(?![a-z])/iu;
 export function hasCredential(text) {
   const normalized = text.normalize("NFKC");
   const compact = normalized.replace(/[\s,、-]/gu, "");
-  return credentialLabel.test(compact) || abbreviation.test(normalized) || abbreviation.test(compact) ||
+  return credentialLabel.test(compact) || recoveryLabel.test(compact) ||
+    abbreviation.test(normalized) || abbreviation.test(compact) ||
     /[\p{N}零〇一二三四五六七八九幺]{3}/u.test(compact);
 }
 

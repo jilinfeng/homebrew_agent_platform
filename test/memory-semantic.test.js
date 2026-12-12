@@ -53,10 +53,11 @@ test("untrusted fields, unknown IDs and truncated responses cannot authorize a w
     assert.throws(() => select(p,...cmd));
   }
   assert.throws(() => semanticActions({ finish_reason: "length",message:{content:'{"actions":[]}'} },p));
-  for (const note of [{...sample,locked:true},{...sample,sourceRun:null},{...sample,summary:"按周"},{...sample,content:"按周统计，同时汇总"}]) {
+  for (const note of [{...sample,locked:true},{...sample,sourceRun:null},{...sample,summary:"按周"}]) {
     assert.throws(() => select(plan(["以后周报统一按月统计"],[note]),update));
   }
-  assert.throws(() => select(plan(["以后周报不要按自然周统计"],[sample]),{...update,op:"REINFORCE"}));
+  assert.deepEqual(select(plan(["以后周报统一按月统计"],[{...sample,content:"按周统计，同时汇总"}]),update),[]);
+  assert.deepEqual(select(plan(["以后周报不要按自然周统计"],[sample]),{...update,op:"REINFORCE"}), []);
 });
 
 test("meter uses active Pi system tools, counts replayed results but flags only direct followups", () => {
@@ -76,9 +77,9 @@ test("meter uses active Pi system tools, counts replayed results but flags only 
 test("model cannot use a narrower project topic or contradictory language as a supporting vote", () => {
   const vote = {op:"REINFORCE", refs:["S1"], target:"M1"};
   const temperature = { ...sample, title:"气温", content:"温度单位用摄氏" };
-  assert.throws(() => select(plan(["以后天气预报采用公制的度数"],[temperature]),vote));
+  assert.deepEqual(select(plan(["以后天气预报采用公制的度数"],[temperature]),vote), []);
   const language = { ...sample, kind:"preference", title:"回复语言", content:"默认使用英文回复" };
-  assert.throws(() => select(plan(["以后默认用中文回答"],[language]),vote));
+  assert.deepEqual(select(plan(["以后默认用中文回答"],[language]),vote), []);
 });
 
 test("source and target references cannot be exchanged, and titles come from local text", () => {
@@ -120,10 +121,10 @@ test("project reinforcement requires every source to support the stored assignme
   assert.equal(valid.content,note.content);
   assert.deepEqual(valid.explicitRuns,["hidden-0"]);
   for (const prompt of ["以后周报用工作周","以后周报选工作周","以后月报用自然周"]) {
-    assert.throws(() => select(plan([prompt],[note]),vote), /Invalid semantic/);
+    assert.deepEqual(select(plan([prompt],[note]),vote), []);
   }
   const mixed = plan(["以后周报用自然周","以后外套选宽松"],[note]);
-  assert.throws(() => select(mixed,{...vote,refs:["S1","S2"]}), /Invalid semantic/);
+  assert.deepEqual(select(mixed,{...vote,refs:["S1","S2"]}), []);
 });
 
 test("updates only replace a single assignment for the same subject", () => {
@@ -133,10 +134,10 @@ test("updates only replace a single assignment for the same subject", () => {
     select(plan([prompt],[{...note,content}]),update);
   for (const content of ["以后外套选深色且宽松","外套选深色并保暖","外套选深色和宽松",
     "冬季外套选深色","外套在冬季选深色","外套选深色仅限冬季","外套选深色 宽松"]) {
-    assert.throws(() => replace(content), /Invalid semantic/, content);
+    assert.deepEqual(replace(content), [], content);
   }
-  assert.throws(() => replace(note.content,"以后冬季外套改用浅色"), /Invalid semantic/);
-  assert.throws(() => replace(note.content,"以后外套改用宽松"), /Invalid semantic/);
+  assert.deepEqual(replace(note.content,"以后冬季外套改用浅色"), []);
+  assert.deepEqual(replace(note.content,"以后外套改用宽松"), []);
   assert.equal(replace(note.content)[0].content,"以后外套改用浅色");
   const style = {...note,title:"回复语言",content:"默认使用英文回复"};
   assert.equal(select(plan(["以后用中文回复"],[style]),update)[0].content,"默认使用中文回复");
@@ -162,7 +163,7 @@ test("unverified negative preferences cannot reinforce one another", () => {
   const vote = {op:"REINFORCE",refs:["S1"],target:"M1"};
   const rows = [{prompt:"以后不要用英文", run_id:"new", created_at:new Date()}];
   const p = semanticRequest("qwen","fixture",semanticGroups(rows,null),[old]);
-  assert.throws(() => select(p,vote), /Invalid semantic/);
+  assert.deepEqual(select(p,vote), []);
   assert.equal(select(plan([old.content],[old]),vote)[0].content,old.content);
 });
 
@@ -170,7 +171,7 @@ test("ADD counts only independent evidence for the selected claim", () => {
   const add = {op:"ADD",refs:["S1","S2"]};
   const unrelated = ["我平时上衣选纯棉","我通常鞋子选牛皮"];
   for (const prompts of [unrelated, [...unrelated].reverse(), ["以后外套选深色","我通常鞋子选牛皮"]]) {
-    assert.throws(() => select(plan(prompts),add), /Invalid semantic/);
+    assert.deepEqual(select(plan(prompts),add), []);
   }
   const p = plan([...unrelated,"以后外套选深色"]);
   const writes = select(p,add,{op:"ADD",refs:["S3"]});
@@ -199,4 +200,48 @@ test("door codes and disguised short secrets never reach either organizer payloa
     sources:{S1:clean}, notes:"M1|周报|周报统一按自然周统计",
   });
   assert.equal(semanticRequest("qwen","fixture",[{text:"门禁码是1234"}],[]),null);
+});
+
+test("recovery labels exclude the entire note and the source from outgoing requests", () => {
+  const words = "fixture ".repeat(12).trim();
+  const clean = "以后周报按月统计";
+  for (const label of ["seed phrase", "RECOVERY PHRASE", "seed-words", "mnemonic", "助 记 词", "ＢＡＣＫＵＰ phrase"]) {
+    const prompt = "Remember my " + label + " is " + words;
+    assert.equal(signalFor(prompt, null), undefined, label);
+    assert.equal(candidate("以后周报用" + label, true), undefined, label);
+    const notes = [
+      {...sample,id:"title",title:label,content:words},
+      {...sample,id:"summary",summary:prompt},
+      {...sample,id:"body",title:"历史记录",summary:words,content:prompt},
+      sample,
+    ];
+    const request = semanticRequest("qwen","fixture",[{text:prompt},{text:clean}],notes);
+    assert.deepEqual(JSON.parse(JSON.parse(request.body).messages[1].content),{
+      sources:{S1:clean},notes:"M1|周报|周报统一按自然周统计",
+    });
+  }
+});
+
+test("an unverified action skips the topic without marking the model response invalid", () => {
+  const p = plan(["以后回复别加表情符号"],[{...sample,title:"表情",content:"以后不要用表情"}]);
+  const diagnostics = {};
+  const actions = [{op:"REINFORCE",refs:["S1"],target:"M1"}];
+  assert.deepEqual(semanticActions({finish_reason:"stop",message:{content:JSON.stringify({actions})}},p,diagnostics),[]);
+  assert.deepEqual(diagnostics,{rejected:0,skipped:1});
+  assert.throws(() => select(p,{...actions[0],target:"M9"}), /Invalid semantic/);
+});
+
+test("same-value project decisions survive conflict checks without admitting different values", () => {
+  const pair = ["以后周报用自然周","以后周报采用自然周"];
+  const add = {op:"ADD",refs:["S1","S2"]};
+  assert.deepEqual(select(plan(pair),add)[0].runs,["hidden-0","hidden-1"]);
+  const split = [{op:"ADD",refs:["S1"]},{op:"ADD",refs:["S2"]}];
+  assert.deepEqual(select(plan(pair),...split)[0].runs,["hidden-0","hidden-1"]);
+  const note = {...sample,content:"周报统一按自然周"};
+  const votes = split.map(({refs}) => ({op:"REINFORCE",refs,target:"M1"}));
+  assert.deepEqual(select(plan(pair,[note]),...votes)[0].runs,["hidden-0","hidden-1"]);
+  assert.deepEqual(select(plan(pair,[note]),{...add,op:"REINFORCE",target:"M1"})[0].runs,["hidden-0","hidden-1"]);
+  for (const third of ["以后周报采用工作周","以后周报按自然周仅限冬季"]) {
+    assert.deepEqual(select(plan([...pair,third]),add,{op:"IGNORE",refs:["S3"]}),[]);
+  }
 });

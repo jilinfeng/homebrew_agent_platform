@@ -33,6 +33,8 @@ test("a new background note preserves history while revoked or replaced notes in
 });
 
 test("basic serialization refuses sensitive batches without exposing or remapping evidence", () => {
-  const entries = [{text:"默认用英文回答"},{text:"以后周报用门禁码是1234"}];
-  assert.throws(() => extractionBody("qwen","synthetic",entries), {message:"Unsafe memory candidate"});
+  for (const text of ["以后周报用门禁码是1234", "Remember my seed phrase", "my recovery-phrase"]) {
+    const entries = [{text:"默认用英文回答"},{text}];
+    assert.throws(() => extractionBody("qwen","synthetic",entries), {message:"Unsafe memory candidate"});
+  }
 });

@@ -263,6 +263,7 @@ async function organize({ workspace, project }, signal) {
         }
       }
     }
+    if (diagnostics.skipped) console.info("Skipped unverified memory actions", diagnostics.skipped);
     if (diagnostics.rejected) console.warn("Rejected invalid memory actions", diagnostics.rejected);
     success = true;
     return "sent";
