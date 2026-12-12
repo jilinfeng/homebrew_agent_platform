@@ -1,5 +1,5 @@
 import { createRun } from "../../../src/workbench/chat/chats.js";
-import { validateChatImages } from "../../../src/workbench/chat/images.js";
+import { orderedImages, validateChatImages } from "../../../src/workbench/chat/images.js";
 import { maxChatImageTotalBytes } from "../../../src/workbench/chat/image-limits.js";
 import { models, supportsImageInput, thinkingLevels } from "../../../src/agent-runtime/model-options.js";
 import { RequestError, uuid } from "../../../src/workbench/request.js";
@@ -28,19 +28,21 @@ async function chatSubmission(request) {
 export const POST = workbenchHandler(async (request, workspaceId) => {
   const { input, files } = await chatSubmission(request);
   const prompt = typeof input?.prompt === "string" ? input.prompt.trim() : "";
+  const sources = input?.imageSources;
+  const withImages = files.length || (Array.isArray(sources) && sources.length);
   const locale = input?.locale ?? defaultLocale;
   const model = input?.model ?? (await runtimeConfig()).defaultModel;
   if (typeof input?.id !== "string" || !uuid.test(input.id) ||
       typeof input?.runId !== "string" || !uuid.test(input.runId) ||
-      (!prompt && !files.length) || prompt.length > 12000 || !isLocale(locale) || !models.includes(model) ||
+      (!prompt && !withImages) || prompt.length > 12000 || !isLocale(locale) || !models.includes(model) ||
       (input.projectId != null && (typeof input.projectId !== "string" || !uuid.test(input.projectId)))) {
     throw new RequestError("invalidMessage", 400);
   }
   if (input.thinkingLevel !== undefined && !thinkingLevels[model].includes(input.thinkingLevel)) {
     throw new RequestError("invalidThinking", 400);
   }
-  if (files.length && !supportsImageInput(model)) throw new RequestError("imageModelRequired", 409);
-  const images = await validateChatImages(files);
+  if (withImages && !supportsImageInput(model)) throw new RequestError("imageModelRequired", 409);
+  const images = orderedImages(await validateChatImages(files), sources);
   return json(await createRun(workspaceId, {
     id: input.id.toLowerCase(), runId: input.runId.toLowerCase(), model, prompt, locale,
     skillVersionId: input.skillVersionId, thinkingLevel: input.thinkingLevel,

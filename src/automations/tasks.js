@@ -7,14 +7,14 @@ import { automationQueue, queueConnection, runQueue, triggerQueue } from "./queu
 import { checkedSkillVersion } from "../capabilities/skills.js";
 import { scriptSettings, validateScriptRequest } from "../capabilities/scripts.js";
 import { cronOccurrence } from "./cron.js";
-import { checkProjectDirectory, getProject } from "../workbench/projects/projects.js";
+import { checkProjectRoot, getProject } from "../workbench/projects/projects.js";
 import { executionArtifacts, executionOptions } from "../workbench/projects/execution.js";
 import { requireModel, runtimeConfig } from "../config/runtime.js";
 import { budgetLimitErrors } from "../usage/limits.js";
 
 const maxDelayMs = 90000;
-const taskColumns = "id, title, topic, model, kind, timezone, fire_at, cron, status, ops_paused, created_at, skill_version_id, script_id, script_input, project_id, work_dir, input_artifacts";
-const runColumns = "id, task_id, chat_id, title, model, source, status, scheduled_for, error, sources, created_at, started_at, finished_at, script_id, script_exit_code, execution_id, project_id, work_dir, input_artifacts";
+const taskColumns = "id, title, topic, model, kind, timezone, fire_at, cron, status, ops_paused, created_at, skill_version_id, script_id, script_input, project_id, input_artifacts";
+const runColumns = "id, task_id, chat_id, title, model, source, status, scheduled_for, error, sources, created_at, started_at, finished_at, script_id, script_exit_code, execution_id, project_id, input_artifacts";
 
 function checkedText(value, max, optional = false) {
   if (optional && value === undefined) return "";
@@ -84,21 +84,21 @@ async function lockedTask(client, workspaceId, taskId) {
 
 async function taskExecution(client, workspaceId, input, scriptId) {
   const projectId = input.projectId == null ? null : checkedId(input.projectId);
-  const { workDir, artifactIds } = executionOptions(input);
-  if (scriptId && (projectId || workDir || artifactIds.length)) throw new RequestError("invalidTask", 400);
+  const { artifactIds } = executionOptions(input);
+  if (scriptId && (projectId || artifactIds.length)) throw new RequestError("invalidTask", 400);
   const project = projectId && await getProject(client, workspaceId, projectId);
-  await checkProjectDirectory(project, null, workDir);
+  await checkProjectRoot(project, null);
   await executionArtifacts(workspaceId, projectId, artifactIds, client);
-  return { projectId, workDir, artifactIds };
+  return { projectId, artifactIds };
 }
 
 export async function configureTaskExecution(workspaceId, taskId, input) {
   return transaction(database(), async (client) => {
     const task = await lockedTask(client, workspaceId, taskId);
     if (!input || typeof input !== "object" || Array.isArray(input) || task.script_id) throw new RequestError("invalidTask", 400);
-    const { projectId, workDir, artifactIds } = await taskExecution(client, workspaceId, input, task.script_id);
-    await client.query("UPDATE p2_tasks SET project_id=$2, work_dir=$3, input_artifacts=$4 WHERE id=$1",
-      [taskId, projectId, workDir, artifactIds]);
+    const { projectId, artifactIds } = await taskExecution(client, workspaceId, input, task.script_id);
+    await client.query("UPDATE p2_tasks SET project_id=$2, input_artifacts=$3 WHERE id=$1",
+      [taskId, projectId, artifactIds]);
     return { id: taskId };
   });
 }
@@ -119,14 +119,14 @@ export async function createTask(workspaceId, input) {
     const skill = await checkedSkillVersion(client, workspaceId, input.skillVersionId, config);
     if (scriptId && !(await scriptSettings()).length) throw new RequestError("scriptUnavailable", 409);
     if (scriptId && skill) throw new RequestError("invalidTask", 400);
-    const { projectId, workDir, artifactIds } = await taskExecution(client, workspaceId, input, scriptId);
+    const { projectId, artifactIds } = await taskExecution(client, workspaceId, input, scriptId);
     const { rows: [task] } = await client.query(`
       INSERT INTO p2_tasks(id, workspace_id, title, topic, model, kind, timezone, fire_at, cron, skill_version_id,
-        script_id, script_input, project_id, work_dir, input_artifacts)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        script_id, script_input, project_id, input_artifacts)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
       ON CONFLICT (id) DO NOTHING RETURNING *
     `, [draft.id, workspaceId, draft.title, draft.topic, draft.model, draft.kind, draft.timezone, draft.fireAt,
-      draft.cron, skill, scriptId, scriptInput, projectId, workDir, artifactIds]);
+      draft.cron, skill, scriptId, scriptInput, projectId, artifactIds]);
     if (!task) await lockedTask(client, workspaceId, draft.id);
     else if (task.kind === "once") await scheduleOneTimeTask(queue, client, task);
     return { id: draft.id };
@@ -150,13 +150,13 @@ async function insertRun(queue, client, row) {
   const status = denied ? "failed" : row.status ?? "queued";
   const inserted = await client.query(`
     INSERT INTO p2_runs(id, workspace_id, task_id, chat_id, title, topic, model, source, scheduled_for, status,
-      finished_at, skill_version_id, script_id, script_input, project_id, work_dir, input_artifacts, error)
+      finished_at, skill_version_id, script_id, script_input, project_id, input_artifacts, error)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-      CASE WHEN $10 IN ('skipped','failed') THEN clock_timestamp() END, $11, $12, $13, $14, $15, $16, $17)
+      CASE WHEN $10 IN ('skipped','failed') THEN clock_timestamp() END, $11, $12, $13, $14, $15, $16)
     ON CONFLICT (id) DO NOTHING
   `, [row.id, row.workspaceId, row.taskId ?? null, row.chatId ?? null, row.title, row.topic,
     row.model, row.source, row.scheduledFor ?? null, status, row.skillVersionId ?? null, row.scriptId ?? null,
-    row.scriptInput ?? null, row.projectId ?? null, row.workDir ?? "", row.artifactIds ?? [], denied || null]);
+    row.scriptInput ?? null, row.projectId ?? null, row.artifactIds ?? [], denied || null]);
   if (!inserted.rowCount) throw new RequestError("notFound", 404);
   if (status === "queued") {
     const delivery = await queue.send(runQueue, { runId: row.id }, { id: row.id, ...queueConnection(client) });
@@ -169,7 +169,7 @@ function taskRun(task, values) {
   return {
     workspaceId: task.workspace_id, taskId: task.id, title: task.title, topic: task.topic, model: task.model,
     skillVersionId: task.skill_version_id, scriptId: task.script_id, scriptInput: task.script_input,
-    projectId: task.project_id, workDir: task.work_dir, artifactIds: task.input_artifacts,
+    projectId: task.project_id, artifactIds: task.input_artifacts,
     ...values,
   };
 }

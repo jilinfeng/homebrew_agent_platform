@@ -58,7 +58,7 @@ export async function withChrome(link, test) {
       })()`);
     };
 
-    await test({ call, evaluate, wait, signIn });
+    return await test({ call, evaluate, wait, signIn });
   } finally {
     socket?.close();
     if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill();

@@ -16,7 +16,17 @@ async function imageFile(url, name, signal) {
   const type = [137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v) ? "image/png" :
     [255, 216, 255].every((v, i) => bytes[i] === v) ? "image/jpeg" : null;
   if (!type || (chatImageTypes.includes(blob.type) && type !== blob.type)) throw new Error("invalidChatImage");
-  return new File([blob], name, { type });
+  const file = new File([blob], name.split("/").at(-1), { type });
+  const digest = response.headers.get("X-Image-SHA256");
+  const { pathname, searchParams } = new URL(url, window.location.origin);
+  if (pathname.startsWith("/api/workbench/chat-images/")) {
+    file.reference = { kind: "history", id: pathname.split("/").at(-1) };
+  } else if (digest && pathname === "/api/workbench/files") {
+    file.reference = { kind: "workspace", path: searchParams.get("name"), sha256: digest };
+  } else if (digest && pathname.startsWith("/api/projects/")) {
+    file.reference = { kind: "project", projectId: pathname.split("/")[3], path: searchParams.get("path"), sha256: digest };
+  }
+  return file;
 }
 
 function useSnapshot({ name, file, url, id }, attempt) {
@@ -156,7 +166,7 @@ export function ImagePreview({ images, initial = 0, copy, onClose, onUse, disabl
       if (event.key === "ArrowRight") step(1);
     }}>
     <div className="dialog-field">
-      <strong title={image.name}>{image.name}</strong>
+      <strong title={image.path || image.name}>{image.path ? `${image.scope === "project" ? copy.imageProject : copy.files} · ${image.path}` : image.name}</strong>
       {images.length > 1 && <div className="image-navigation">
         <button type="button" className="icon-button" aria-label={copy.previousImage} onClick={() => step(-1)}><ChevronLeft size={18} /></button>
         <span aria-live="polite">{index + 1} / {images.length}</span>
@@ -182,7 +192,7 @@ function Thumbnail({ image, copy, onOpen }) {
   const src = file ? local : historyUrl(id) + "?thumbnail";
   const failed = status === "error";
   return <button type="button" className="chat-image-thumbnail" aria-busy={status === "loading"}
-    aria-label={failed ? copy.retryImage + " " + name : copy.previewImage(name)} title={failed ? copy.imageFailed : name}
+    aria-label={failed ? copy.retryImage + " " + name : copy.previewImage(name)} title={failed ? copy.imageFailed : image.path || name}
     onClick={() => {
       if (!failed) return onOpen();
       setStatus("loading");

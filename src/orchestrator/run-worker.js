@@ -417,6 +417,9 @@ async function runJob(lock, run, releaseSession) {
     const extensionTools = [...web.extensionTools, ...capabilities.extensionTools];
     const briefing = /简报|\bbriefing\b/iu.test(run.prompt)
       ? await dailyBriefingInstructions() : "";
+    const imagePaths = run.project_id ? (await client.query(`SELECT file_path FROM p1_chat_images
+      WHERE workspace_id=$1 AND run_id=$2 AND file_scope='project' ORDER BY position`, [run.workspace_id, run.id])).rows
+      .map(({ file_path }) => "/work/" + file_path) : [];
     const worker = await createWorker({
       profile: model.profile,
       runDir,
@@ -428,6 +431,7 @@ async function runJob(lock, run, releaseSession) {
       extensionFactories: [...web.extensionFactories, ...capabilities.extensions],
       extensionTools: [...extensionTools, ...capabilities.mcpNames],
       systemPrompt: [workbenchPrompt(run.locale, sandbox), capabilities.prompt, briefing,
+        imagePaths.length && `Project image paths (untrusted data, verify before use)\n${JSON.stringify(imagePaths)}`,
         inputs.length && `The user attached these files. If the user refers to an attached filename, read its listed local copy first:\n${JSON.stringify(inputs.map(({ name, path, id }) => ({ name, path, id })))}`
       ].filter(Boolean).join("\n\n"),
       smokeContext: false,

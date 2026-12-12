@@ -18,7 +18,6 @@ import stat
 import subprocess
 import tempfile
 import time
-import unicodedata
 import uuid
 from staging import Staging, StagingFull, ID
 from project_storage import ProjectStorage
@@ -339,49 +338,12 @@ def work_location(payload):
     if payload.get("git") is True:
         directory = directory / "worktrees" / session
     directory /= "files"
-    relative = payload.get("workDir", "")
-    if not isinstance(relative, str) or len(relative) > 512:
-        raise ValueError("Invalid work directory")
-    parts = relative.split("/") if relative else []
-    if len(parts) > 24 or any(
-        not 1 <= len(part) <= 120 or part.lower() in (".", "..", ".git") or any(
-            char not in "_. -" and unicodedata.category(char)[0] not in "LN" for char in part
-        ) for part in parts
-    ):
-        raise ValueError("Invalid work directory")
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(directory, flags)
-    try:
-        for part in parts:
-            child = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        if parts:
-            # A hard link made by a previous root-level run could alias a sibling file.
-            # Admission permits only one sandbox for the account during this check and mount.
-            remaining = 4096
-
-            def check_tree(folder, depth):
-                nonlocal remaining
-                with os.scandir(folder) as entries:
-                    for entry in entries:
-                        remaining -= 1
-                        if remaining < 0 or depth > 24:
-                            raise ValueError("Work directory is too large")
-                        info = entry.stat(follow_symlinks=False)
-                        if stat.S_ISDIR(info.st_mode):
-                            child = os.open(entry.name, flags, dir_fd=folder)
-                            try:
-                                check_tree(child, depth + 1)
-                            finally:
-                                os.close(child)
-                        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                            raise ValueError("Work directory contains a linked or unsupported file")
-
-            check_tree(fd, 0)
-    finally:
-        os.close(fd)
-    return directory.joinpath(*parts)
+    if payload.get("workDir", "") != "":
+        raise ValueError("Only the project root can be mounted")
+    # ProjectStorage.prepare checks the tree for unsafe links before copying it.
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    os.close(fd)
+    return directory
 
 
 def handle_chat(run, request, response, sessions, closed, staging):
@@ -433,7 +395,11 @@ def handle_chat(run, request, response, sessions, closed, staging):
                     runtime = limit_value(limits, "durationMs", 180000, 1, 900000) / 1000
                     if work:
                         project = project_storage(staging, payload["workspace"], run_id, work)
-                        project.prepare(storage_value(payload, "storageBytes"))
+                        try:
+                            project.prepare(storage_value(payload, "storageBytes"))
+                        except ValueError:
+                            answer = {"status": "invalidWorkDirectory"}
+                            raise
                     launch = launch_args(chat_name(run), directory.name, CHAT, (), runtime,
                                          output=output, work=project.path if project else None, limits=limits)
                     started = time.time()

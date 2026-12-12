@@ -1,4 +1,6 @@
 import { allowGrowth, lockStorage } from "../../resources/storage.js";
+import { imageFileName } from "../chat/image-limits.js";
+import { inDirectory, projectEntries, readProjectBytes } from "../projects/files.js";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -52,6 +54,17 @@ export async function listFiles(workspaceId, { uploads = false } = {}) {
     if (!uploads && (!validFileName(entry.name) || (await lstat(join(entry.parentPath, entry.name))).size > maxFileBytes)) continue;
     names.push(entry.name);
   }
+  if (uploads) {
+    const root = await fileDirectory(workspaceId);
+    const dates = await inDirectory(root, ["uploads"], (dir) => readdir(dir, { withFileTypes: true }))
+      .catch((error) => { if (!["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw error; return []; });
+    for (const date of dates) {
+      if (!date.isDirectory() || !uploadDate.test(date.name)) continue;
+      for (const entry of await projectEntries(root, "uploads/" + date.name)) {
+        if (!entry.directory && imageFileName(entry.name)) names.push(entry.path);
+      }
+    }
+  }
   return names.sort();
 }
 
@@ -77,7 +90,12 @@ async function snapshot(workspaceId, name, limit) {
   }
 }
 
+const uploadDate = /^\d{4}-\d{2}-\d{2}$/;
 export async function downloadWorkspaceFile(workspaceId, name) {
+  const parts = name.split("/");
+  if (parts.length === 3 && parts[0] === "uploads" && uploadDate.test(parts[1]) && imageFileName(parts[2])) {
+    return readProjectBytes(await fileDirectory(workspaceId), name, workspaceUploadBytes);
+  }
   return (await snapshot(workspaceId, name, workspaceUploadBytes)).bytes;
 }
 

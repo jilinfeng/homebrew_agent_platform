@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { imageFileName } from "../../../../src/workbench/chat/image-limits.js";
 import { readChatImage } from "../../../../src/workbench/chat/images.js";
 import { decideApproval } from "../../../../src/workbench/chat/approval.js";
 import { cancelRun, chatHistory, recentChats } from "../../../../src/workbench/chat/chats.js";
@@ -47,10 +49,12 @@ export const GET = workbenchHandler(async (request, workspaceId, { parts }) => {
     const params = new URL(request.url).searchParams;
     const name = params.get("name");
     if (name === null) return json(await listFiles(workspaceId, { uploads: !params.has("text") }));
-    return new Response(await downloadWorkspaceFile(workspaceId, name), {
+    const bytes = await downloadWorkspaceFile(workspaceId, name);
+    return new Response(bytes, {
       headers: {
         "Content-Type": "application/octet-stream",
-        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+        ...(imageFileName(name) && { "X-Image-SHA256": createHash("sha256").update(bytes).digest("hex") }),
+        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name.split("/").at(-1))}`,
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
       },

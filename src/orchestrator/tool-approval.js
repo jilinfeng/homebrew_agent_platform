@@ -72,7 +72,7 @@ export function approvalOutcome(approval, outcome) {
 
 export async function storeApproval({ client, run, runDir, manager, tool, args, callId, target, saved, replaces }) {
   const id = randomUUID();
-  const approval = { id, tool, args, callId, projectId: run.project_id, workspaceId: run.workspace_id, workDir: run.work_dir,
+  const approval = { id, tool, args, callId, projectId: run.project_id, workspaceId: run.workspace_id,
     expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     ...(replaces && { replaces: replaces.id }),
     ...(Object.hasOwn(target, "before") && { before: target.before }),

@@ -18,21 +18,21 @@ export async function testExecution({ http, json, chat, chatRun, eventually, own
   const project = await createProject("W3 Git project", ownerA, true);
   const other = await createProject("W3 private owner B", ownerB);
   const route = `/api/projects/${project.id}`;
-  const workDir = "east";
-  const read = { name: "read", args: { name: "input.txt" }, expect: "east input" };
+  const read = { name: "read", args: { name: "east/input.txt" }, expect: "east input" };
   const write = (name, content) => ({ name: "write", args: { name, content }, expect: name });
   const publish = (path, name) => ({ name: "publish_artifact", args: { path, name }, expect: "Artifact ID:" });
-  const submit = (steps, options = {}) => chat(ownerA.account, fixture(steps), randomUUID(), project.id, { workDir, ...options });
+  const submit = (steps, options = {}) => chat(ownerA.account, fixture(steps), randomUUID(), project.id, options);
   const sha = (text) => createHash("sha256").update(text).digest("hex");
   const v1 = "type,value\nversion,one\n";
   const v2 = "type,value\nversion,two\n";
-  const first = await submit([read, write("report.csv", v1), publish("report.csv", "report.csv"),
-    publish("readme.md", "readme.md"), publish("report.html", "report.html")]);
+  const first = await submit([read, { name: "read", args: { name: "west/input.txt" }, expect: "west input" },
+    write("east/report.csv", v1), publish("east/report.csv", "report.csv"),
+    publish("east/readme.md", "readme.md"), publish("east/report.html", "report.html")]);
   onEvaluationRun?.(first.runId);
   const result = await finish(first);
   assert.equal(result.status, "completed", JSON.stringify(result));
   assert.equal(result.answer, "P5 sandbox scenario passed");
-  assert.equal(result.workDir, workDir);
+  assert.ok(!Object.hasOwn(result, "workDir"));
   assert.equal(result.artifacts.length, 3, JSON.stringify(result));
   const [original, markdown, html] = result.artifacts;
   assert.equal(original.sha256, sha(v1));
@@ -53,7 +53,7 @@ export async function testExecution({ http, json, chat, chatRun, eventually, own
   await http(`${artifact}?project=${project.id}`, { ...ownerB, expect: 404 });
   await http(`${artifact}/${original.id}/download`, { ...ownerB, expect: 404 });
 
-  const second = await submit([read, write("report.csv", v2), publish("report.csv", "report.csv")]);
+  const second = await submit([read, write("east/report.csv", v2), publish("east/report.csv", "report.csv")]);
   const newer = (await finish(second)).artifacts[0];
   assert.equal(newer.sha256, sha(v2));
   assert.equal(await (await http(`${artifact}/${original.id}/download`, ownerA)).text(), v1);
@@ -72,16 +72,16 @@ export async function testExecution({ http, json, chat, chatRun, eventually, own
     [newer.id, original.id]);
   const automatic = await submit([
     { name: "bash", args: { command: "printf 'sandbox check'" }, expect: "sandbox check" },
-    write("input.txt", "auto updated"),
-    { name: "read", args: { name: "input.txt" }, expect: "auto updated" },
+    write("east/input.txt", "auto updated"),
+    { name: "read", args: { name: "east/input.txt" }, expect: "auto updated" },
   ], { approvalMode: "auto" });
   const automaticResult = await finish(automatic);
   assert.equal(automaticResult.answer, "P5 sandbox scenario passed");
   assert.deepEqual(automaticResult.approvalRecords.map(({ tool, outcome }) => ({ tool, outcome })),
     [{ tool: "bash", outcome: "autoApproved" }, { tool: "write", outcome: "autoApproved" }]);
   assert.equal((await json(`${route}/preview?path=east/input.txt`, ownerA)).content, "east input");
-  for (const [options, expect] of [[{ projectId: other.id, workDir }, 404], [{ projectId: project.id, workDir: "../west" }, 400],
-    [{ projectId: project.id, workDir: "missing" }, 404], [{ artifactIds: [original.id] }, 404]]) {
+  for (const [options, expect] of [[{ projectId: other.id }, 404], [{ projectId: project.id, workDir: "../west" }, 400],
+    [{ projectId: project.id, workDir: "east" }, 400], [{ artifactIds: [original.id] }, 404]]) {
     await http("/api/chat", { ...ownerA, expect, data: { id: randomUUID(), runId: randomUUID(), model: "qwen", prompt: "test", ...options } });
   }
 
@@ -89,10 +89,10 @@ export async function testExecution({ http, json, chat, chatRun, eventually, own
   const taskURI = `/api/automations/tasks/${task}`;
   const input = `/tmp/artifact-inputs/${original.id}/report.csv`;
   const taskPrompt = fixture([read, { name: "read", args: { name: input }, expect: "version,one" },
-    write("input.txt", "approved update"), publish(input, "old-version.csv")]);
+    write("east/input.txt", "approved update"), publish(input, "old-version.csv")]);
   await json("/api/automations/tasks", { ...ownerA, expect: 201,
     data: { id: task, title: "W3 scheduled project", topic: taskPrompt, model: "qwen", kind: "once",
-      fireAt: new Date(Date.now() + 6000).toISOString(), projectId: project.id, workDir, artifactIds: [original.id] } });
+      fireAt: new Date(Date.now() + 6000).toISOString(), projectId: project.id, artifactIds: [original.id] } });
   const taskState = async () => (await json("/api/automations", ownerA)).runs.find(({ task_id }) => task_id === task);
   const pending = await eventually(taskState, (row) => row?.approval_state === "waitingApproval" || completed(row));
   onEvaluationRun?.(pending.id);
@@ -100,7 +100,8 @@ export async function testExecution({ http, json, chat, chatRun, eventually, own
   assert.equal(pending.source, "once");
   const execution = await json(`/api/workbench/chats/${pending.execution_session}`, ownerA);
   const [run] = execution.runs;
-  assert.equal(run.approval.workDir, workDir);
+  assert.ok(!Object.hasOwn(run.approval, "workDir"));
+  assert.equal(run.approval.args.name, "east/input.txt");
   assert.equal(run.approval.before, "east input");
   assert.equal(run.inputs[0].sha256, sha(v1));
   const approval = `/api/workbench/runs/${run.id}/approval`;
@@ -123,19 +124,21 @@ export async function testExecution({ http, json, chat, chatRun, eventually, own
   const root = join(process.env.P1_DATA_DIR, "projects", workspace, shared.id, "files");
   await symlink("west", join(root, "linked"));
   await http(`/api/projects/${shared.id}/directory?path=linked`, { ...ownerA, expect: 400 });
+  await unlink(join(root, "linked"));
   const alias = join(root, "east", "sibling.txt");
   await link(join(root, "west", "input.txt"), alias);
-  const unsafe = await chat(ownerA.account, fixture([read]), randomUUID(), shared.id, { workDir });
+  const unsafe = await chat(ownerA.account, fixture([read]), randomUUID(), shared.id);
   assert.equal((await finish(unsafe)).error, "workDirectoryMissing");
   await unlink(alias);
-  const plain = await chat(ownerA.account, fixture([read]), randomUUID(), shared.id, { workDir });
+  const plain = await chat(ownerA.account, fixture([read]), randomUUID(), shared.id);
   assert.equal((await finish(plain)).answer, "P5 sandbox scenario passed");
-  await json(`${taskURI}/execution`, { ...ownerA, data: { projectId: shared.id, workDir, artifactIds: [] } });
-  await rename(join(root, "east"), join(root, "moved"));
+  await http(`${taskURI}/execution`, { ...ownerA, expect: 400, data: { projectId: shared.id, workDir: "east" } });
+  await json(`${taskURI}/execution`, { ...ownerA, data: { projectId: shared.id, artifactIds: [] } });
+  await rename(root, root + "-moved");
   const missingRun = randomUUID();
   await json(`${taskURI}/run`, { ...ownerA, data: { id: missingRun }, expect: 202 });
   const missing = await eventually(async () => (await json("/api/automations", ownerA)).runs.find(({ id }) => id === missingRun), completed);
   assert.equal(missing.error, "workDirectoryMissing");
   await onTaskFailed?.(missing);
-  console.log("W3 project subdirectories, file and artifact previews, immutable inputs, automation approval, Git drafts and scope checks passed");
+  console.log("W3 project root, subdirectories, file and artifact previews, immutable inputs, automation approval, Git drafts and scope checks passed");
 }
