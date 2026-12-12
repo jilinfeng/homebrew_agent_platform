@@ -304,7 +304,13 @@ try {
 console.log("RLS, connection reuse and composite foreign keys passed with both database roles");
 recordCase("workspaceIsolation", "passed");
 await sandboxQuota();
-await testChatImages({ http, json, ownerA, ownerB, ownerCookie: sessions.get(ownerA.account) });
+const imageFixtureDb = new pg.Client();
+await imageFixtureDb.connect();
+try {
+  await testChatImages({ http, json, ownerA, ownerB, ownerCookie: sessions.get(ownerA.account), fixtureDb: imageFixtureDb });
+} finally {
+  await imageFixtureDb.end();
+}
 
 const queued = await chat(ownerA.account, "queued cancellation");
 await http(`${api}/runs/${queued.runId}/cancel`, { ...ownerB, data: {}, expect: 404 });

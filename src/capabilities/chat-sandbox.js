@@ -133,7 +133,7 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
       const launch = async (storageBytes = null) => {
         const { concurrency, cpuMillis, memoryMiB, pids } = run.limits;
         const scope = { workspace, session: run.session_id,
-          project: run.project_id, git: work?.git, workDir: run.work_dir, storageBytes,
+          project: run.project_id, git: work?.git, storageBytes,
           limits: { concurrency, cpuMillis, memoryMiB, pids, durationMs: Math.floor(timeLeft()) } };
         return (await exchange(run.id, operation, scope, signal)).status;
       };
@@ -260,8 +260,7 @@ export function chatSandboxTools({ run, client, signal, onQueue, prepareWork, im
         if (previous) return `${previous.name} is staged for download. Artifact ID: ${previous.id}.`;
         const { content } = await action("export", { name: path });
         const sourcePath = path.startsWith("/work/") ? path.slice(6) : path;
-        const { id } = await stageChatFile(client, run, callId, { name, content, sourcePath:
-          !sourcePath.startsWith("/") && run.project_id && run.work_dir ? `${run.work_dir}/${sourcePath}` : sourcePath }, authorize);
+        const { id } = await stageChatFile(client, run, callId, { name, content, sourcePath }, authorize);
         return `${name} is staged for download. Artifact ID: ${id}.`;
       }),
   ];

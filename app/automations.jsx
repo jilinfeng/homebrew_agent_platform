@@ -8,7 +8,7 @@ import { automationCopy } from "./automation-copy.js";
 import { capabilityCopy } from "./capability-copy.js";
 import { translations } from "./i18n.js";
 import { skillOptions } from "./capabilities.jsx";
-import { AddArtifact, AttachedArtifacts, DirectoryTree, executionCopy } from "./project-files-drawer.jsx";
+import { AddArtifact, AttachedArtifacts, executionCopy } from "./project-files-drawer.jsx";
 import { WorkbenchPickerField } from "./workbench-picker.jsx";
 
 const endpoint = "/api/automations";
@@ -21,19 +21,13 @@ function timeLabel(value, locale, timeZone) {
 
 function TaskExecution({ projects, locale, api, value, onChange, busy }) {
   const copy = executionCopy[locale];
-  const [choosing, setChoosing] = useState(false);
   const attachments = { api, locale, project: value.projectId, value: value.inputs, disabled: busy,
     onChange: (inputs) => onChange({ ...value, inputs }) };
   return <div className="automation-wide task-execution">
     <WorkbenchPickerField label={locale === "en" ? "Project" : "项目"} value={value.projectId ?? ""}
       disabled={busy} onChange={(projectId) => {
-        setChoosing(false);
-        onChange({ projectId: projectId || null, workDir: "", inputs: [] });
+        onChange({ projectId: projectId || null, inputs: [] });
       }} options={[{ value: "", label: copy.temporary }, ...projects.map(({ id, name }) => ({ value: id, label: name }))]} />
-    {value.projectId && <button type="button" className="artifact-action" disabled={busy} aria-expanded={choosing}
-      onClick={() => setChoosing(!choosing)}>{copy.directory} · {value.workDir || copy.root}</button>}
-    {value.projectId && choosing && <DirectoryTree key={value.projectId} api={api} copy={copy} project={value.projectId} root=""
-      onChoose={(workDir) => { onChange({ ...value, workDir }); setChoosing(false); }} />}
     <div className="task-attachments">
       <AddArtifact {...attachments} />
       <AttachedArtifacts {...attachments} />
@@ -41,12 +35,12 @@ function TaskExecution({ projects, locale, api, value, onChange, busy }) {
   </div>;
 }
 
-function executionPayload({ projectId, workDir, inputs }) {
-  return { projectId, workDir, artifactIds: inputs.map(({ id }) => id) };
+function executionPayload({ projectId, inputs }) {
+  return { projectId, artifactIds: inputs.map(({ id }) => id) };
 }
 
 function EditExecution({ task, projects, locale, api, busy, onSave }) {
-  const [value, onChange] = useState({ projectId: task.project_id, workDir: task.work_dir, inputs: task.inputs });
+  const [value, onChange] = useState({ projectId: task.project_id, inputs: task.inputs });
   return <form className="automation-form" onSubmit={(event) => { event.preventDefault(); onSave(executionPayload(value)); }}>
     <TaskExecution {...{ projects, locale, api, value, onChange, busy }} />
     <button type="submit" className="automation-primary" disabled={busy}>{executionCopy[locale].saved}</button>
@@ -59,7 +53,7 @@ function TaskForm({ copy, skillCopy, models, busy, capabilities, api, onSave, pr
   const [files, setFiles] = useState(null);
   const [scriptInput, setScriptInput] = useState("");
   const [execution, setExecution] = useState({
-    projectId: draftInput?.projectId ?? null, workDir: "", inputs: draftInput ? [draftInput] : [],
+    projectId: draftInput?.projectId ?? null, inputs: draftInput ? [draftInput] : [],
   });
 
   useEffect(() => {
@@ -251,7 +245,7 @@ export default function AutomationPanel({ api, locale, models, highlight, onShow
                     {task.cron && ` · ${task.cron} · ${task.timezone}`}
                     {task.fire_at && ` · ${timeLabel(task.fire_at, locale, task.timezone)} · ${task.timezone}`}
                   </p>
-                  {task.project_id && <p>{projects?.find(({ id }) => id === task.project_id)?.name} · {task.work_dir || runCopy.root}</p>}
+                  {task.project_id && <p>{projects?.find(({ id }) => id === task.project_id)?.name}</p>}
                   {task.inputs?.length > 0 && <p>{runCopy.inputs} · {task.inputs.map(({ name, sha256 }) => `${name} (${sha256.slice(0, 8)})`).join(" · ")}</p>}
                 </div>
                 <div className="automation-controls">

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createAuth } from "../workbench/auth.js";
 import { createAdminAuth } from "../admin/auth.js";
 import { database, transaction } from "./client.js";
+import { migrateImageFiles } from "./migrate-image-files.js";
 import { migrateAutomationQueue } from "../automations/queue.js";
 import { importModelCredential } from "../agent-runtime/model-credentials.js";
 
@@ -142,8 +143,21 @@ try {
       if (!applied.has("chat-approval-mode.sql")) {
         await applyMigration(client, "chat-approval-mode.sql", "./migrations/chat-approval-mode.sql");
       }
+      if (!applied.has("project-root.sql")) {
+        await applyMigration(client, "project-root.sql", "./migrations/project-root.sql");
+      }
       if (!applied.has("chat-images.sql")) {
         await applyMigration(client, "chat-images.sql", "./migrations/chat-images.sql");
+      }
+      if (!applied.has("chat-image-files.sql")) {
+        let migrated = 0;
+        await applyMigration(client, "chat-image-files.sql", "./migrations/chat-image-files.sql", async (connection) => {
+          migrated = await migrateImageFiles(connection);
+        });
+        if (migrated) {
+          await client.query("VACUUM (FULL, ANALYZE) public.p1_chat_images");
+          console.log(`Moved ${migrated} chat images to workspace storage`);
+        }
       }
       // PgBoss keeps queue metadata separate from tenant data. Only Worker consumes jobs.
       await client.query(`
