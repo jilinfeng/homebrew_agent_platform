@@ -70,3 +70,11 @@ test("meter uses active Pi system tools, counts replayed results but flags only 
   assert.ok(next[3]>0 && !next[4]);
   assert.equal(measureMemory({ messages:[] }),undefined);
 });
+
+test("model cannot use a narrower project topic or contradictory language as a supporting vote", () => {
+  const vote = {op:"REINFORCE", refs:[1], target:1};
+  const temperature = { ...sample, title:"气温", content:"温度单位用摄氏" };
+  assert.throws(() => select(plan(["以后天气预报采用公制的度数"],[temperature]),vote));
+  const language = { ...sample, kind:"preference", title:"回复语言", content:"默认使用英文回复" };
+  assert.throws(() => select(plan(["以后默认用中文回答"],[language]),vote));
+});

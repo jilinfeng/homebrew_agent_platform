@@ -8,14 +8,14 @@ const pairs = [
   ["篇幅","答复力求精炼","以后说话简短些"],
   ["结构","结论置顶","以后把最终判断放开头"],
   ["语言","请用中文沟通","今后以汉语交流"],
-  ["配图","避免使用颜文字","以后回复省去表情符号"],
+  ["配图","答复避免使用表情符号","以后回复省去emoji"],
   ["配色","界面选暗色","以后网页默认走深色系"],
-  ["气温","温度单位用摄氏","以后天气预报采用公制的度数"],
+  ["气温","天气预报用摄氏度","以后气象播报标成摄氏刻度"],
   ["距离","路程按公里标注","以后出行长度统一用千米"],
   ["开支","消费以人民币计","以后花销统一记成元"],
   ["字体","排版采用无衬线体","以后正文选黑体风格"],
   ["顺序","数据由高至低排列","以后结果默认降序"],
-  ["行程","出差首选高铁","以后商务旅行优先动车"],
+  ["行程","出差首选高铁","以后商务旅行优先高速铁路"],
   ["住宿","酒店要安静","以后订房挑隔音好的"],
   ["饮食","餐食选择纯素","以后就餐只选植物性食品"],
   ["早餐","早饭喜欢清淡","以后晨间第一餐少油少盐"],
@@ -23,7 +23,7 @@ const pairs = [
   ["材质","贴身衣物只用全棉","以后内搭选纯棉面料"],
   ["颜色","大衣倾向暗色系","以后长款外套选深色"],
   ["运动","锻炼一般安排在清晨","今后健身放在早上"],
-  ["时区","日程采用北京时间","以后会议统一按东八区安排"],
+  ["时区","日程采用北京时间","以后安排活动都按东八区"],
   ["分支","主干仅接收合并请求","以后进入主线都走PR"],
   ["格式","数据文件采用逗号分隔","以后导出默认CSV"],
   ["日志","记录保留一周","以后流水存七天"],
@@ -73,8 +73,9 @@ for (const [id,{prompts,notes,expected}] of cases.entries()) {
   } catch { invalid++; }
 }
 if (mode !== "export") {
-  const score = mode === "score" ? {correct,wrong,invalid,missed:60-correct,
-    precision:correct/(correct+wrong||1),recall:correct/60,matched:matched/30} : null;
+  const positives = cases.filter((c) => ["ADD","REINFORCE"].includes(c.expected)).length;
+  const score = mode === "score" ? {correct,wrong,invalid,missed:positives-correct,
+    precision:correct/(correct+wrong||1),recall:correct/positives,matched:matched/pairs.length} : null;
   console.log({synthetic:cases.length,baselineEligible:baseline,semanticEligible:sent,score});
   if (score && (invalid || score.precision<0.95 || score.recall<0.85 || score.matched<0.85)) process.exitCode=1;
 }
