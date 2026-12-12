@@ -138,7 +138,7 @@ function ApprovalPanel({ draft, changeSetting, state, workspace }) {
           onChange={(value) => changeSetting("tools", name, value === "inherit" ? undefined : value)}
           options={[
             ...(workspace ? [{ value: "inherit", label: "继承平台" }] : []),
-            ...levels.map((label, value) => ({ value, label, disabled: Boolean(workspace && value < state.platform.tools[name]) }))
+            ...levels.map((label, value) => ({ value, label, disabled: (name === "memory_edit" && value === 0) || Boolean(workspace && value < state.platform.tools[name]) }))
               .filter(({ value, disabled }) => !disabled || draft.tools?.[name] === value),
           ]} />
       </div>)}

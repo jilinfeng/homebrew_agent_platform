@@ -1,3 +1,4 @@
+import { prepareMemory, canReplayMemory } from "../capabilities/memory-runtime.js";
 import { startWorkerOperations } from "../admin/worker-operations.js";
 import { copyFile, mkdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -41,7 +42,8 @@ async function claim(client) {
   for (const candidate of rows) {
     const run = await transaction(client, async (connection) => {
       const { rows: [candidateRun] } = await connection.query(`
-        SELECT r.*, s.session_file, s.project_id
+        SELECT r.*, s.session_file, s.project_id, s.temporary,
+          EXISTS(SELECT FROM p2_runs a WHERE a.execution_id=r.id) AS automated
         FROM p1_runs r JOIN p1_sessions s ON s.id = r.session_id
         WHERE r.session_id = $1 AND r.status IN ('queued', 'running')
         FOR UPDATE OF r SKIP LOCKED`, [candidate.session_id]);
@@ -302,18 +304,28 @@ async function runJob(lock, run, releaseSession) {
       await copyFile(join(runDir, id + (resume ? ".result.jsonl" : ".jsonl")), sessionFile);
       for (const file of saved.artifacts) stageArtifact(artifacts, file, file.id);
       for (const [url, source] of saved.sources) fetched.set(url, source);
-    } else if (previous) {
-      await mkdir(sessionDir, { recursive: true, mode: 0o700 });
-      sessionFile = join(sessionDir, basename(previous));
-      await copyFile(previous, sessionFile);
     }
     const config = await runtimeConfig(client);
     const model = await workspaceModel(run, run.thinking_level ?? undefined, config);
     const web = liveWebTools(model.searchKey, model.authorizeWeb);
-    const capabilities = await runCapabilities(
-      run.workspace_id, run.prompt, run.skill_version_id, config, run.config_snapshot, run.project_id,
-    );
+    const memory = await prepareMemory(run, run.prompt, !run.automated);
+    const { rows: [prior] } = await client.query(`SELECT memory_context FROM p1_runs
+      WHERE session_id=$1 AND status='completed' ORDER BY created_at DESC, id DESC LIMIT 1`, [run.session_id]);
+    const replay = canReplayMemory(prior?.memory_context, memory.context);
+    if (!saved && replay && previous) {
+      await mkdir(sessionDir, { recursive: true, mode: 0o700 });
+      sessionFile = join(sessionDir, basename(previous));
+      await copyFile(previous, sessionFile);
+    }
+    if (saved && (!canReplayMemory(run.memory_context, memory.context) ||
+        (run.memory_context?.stamp ?? null) !== memory.context.stamp)) throw new RequestError("approvalChanged", 409);
+    memory.bind?.(model.profile, (context) => transaction(client, async (connection) => {
+      await connection.query("UPDATE p1_runs SET memory_context=$2 WHERE id=$1", [run.id, context]);
+      await appendRunEvent(connection, run.id, { memoryRefs: context.refs });
+    }));
+    const capabilities = await runCapabilities(run.workspace_id, run.prompt, run.skill_version_id, config, run.config_snapshot);
     await transaction(client, async (connection) => {
+      await connection.query("UPDATE p1_runs SET memory_context=$2 WHERE id=$1", [run.id, memory.context]);
       run.config_snapshot = await recordRunConfig(connection, "p1_runs", run, config, {
         ...model, model: run.model, skillVersion: capabilities.skill?.id, context7Credential: capabilities.context7Credential,
       });
@@ -323,7 +335,7 @@ async function runJob(lock, run, releaseSession) {
     const sandbox = chatSandboxEnabled();
     if ((run.project_id || run.input_artifacts?.length) && !sandbox) throw new RequestError("chatSandboxUnavailable", 503);
     const inputs = await executionArtifacts(run.workspace_id, run.project_id, run.input_artifacts ?? [], client);
-    const review = {};
+    const review = { memory: memory.review };
     const imported = new Map(saved?.imported);
     if (saved && saved.sandbox !== sandbox) throw new RequestError("approvalChanged", 409);
     const saveProgress = () => ({
@@ -341,7 +353,7 @@ async function runJob(lock, run, releaseSession) {
       },
     });
     const candidates = sandbox ? chatSandboxTools({
-      run, client, signal, review, imported, timeLeft: () => Math.max(1, timeLeft - (performance.now() - startedAt)),
+      run, client, signal, review, imported, memory, timeLeft: () => Math.max(1, timeLeft - (performance.now() - startedAt)),
       prepareWork: () => prepareProjectWork(client, run),
       onQueue: (sandboxState) => appendRunEvent(client, run.id, { sandboxState }, { unlessCancelled: true }),
     }) : [...workspaceTools(run.workspace_id, save), artifactTool(artifacts, signal)];
@@ -362,6 +374,7 @@ async function runJob(lock, run, releaseSession) {
       finally { delete review.expected; delete review.expectedContent; }
     }
 
+    candidates.push(...memory.tools);
     const fileTools = candidates.filter(({ name }) => config.tools[name] !== 2 && run.config_snapshot.tools[name] !== 2);
     if (run.project_id || inputs.length) {
       await review.start();
@@ -377,6 +390,7 @@ async function runJob(lock, run, releaseSession) {
         const applyPolicy = () => withToolPolicy(client, run, name, async (rule) => {
           signal.throwIfAborted();
           usageMeter.check();
+          await memory.guard?.();
           const operation = toolOperation(manager, name, callId);
           const invoke = (beforeStart, runTool = () => execute(callId, args, ...rest)) =>
             usageMeter.tool(name, operation, runTool, { signal, beforeStart });
@@ -389,7 +403,7 @@ async function runJob(lock, run, releaseSession) {
           if (name === "write" && target.baseline === null && rule === 0) {
             return withReviewedTarget(target, () => invoke());
           }
-          if (autoApproval && rule === 0) {
+          if (autoApproval && rule === 0 && name !== "memory_edit") {
             return withReviewedTarget(target, () => invoke(async (connection) => {
               if (saved && !automaticEffectStarted) {
                 // The previous manual checkpoint cannot replay a newly authorized effect.
@@ -432,13 +446,13 @@ async function runJob(lock, run, releaseSession) {
       ...web,
       extensionFactories: [...web.extensionFactories, ...capabilities.extensions],
       extensionTools: [...extensionTools, ...capabilities.mcpNames],
-      systemPrompt: [workbenchPrompt(run.locale, sandbox), capabilities.prompt, briefing,
+      systemPrompt: [workbenchPrompt(run.locale, sandbox), briefing,
         imagePaths.length && `Project image paths (untrusted data, verify before use)\n${JSON.stringify(imagePaths)}`,
         inputs.length && `The user attached these files. If the user refers to an attached filename, read its listed local copy first:\n${JSON.stringify(inputs.map(({ name, path, id }) => ({ name, path, id })))}`
       ].filter(Boolean).join("\n\n"),
       smokeContext: false,
     });
-    const previousTurns = sessionFile ? [] : (await client.query(`
+    const previousTurns = sessionFile || !replay ? [] : (await client.query(`
       SELECT prompt, answer FROM p1_runs WHERE session_id = $1 AND status = 'completed'
       ORDER BY created_at, id`, [run.session_id])).rows;
     ({ session, manager } = await worker.openSession(sessionFile, previousTurns));

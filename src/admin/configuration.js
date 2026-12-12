@@ -31,7 +31,7 @@ function validateDocument(document, workspace, state) {
   if (caps !== undefined && (!object(caps) || Object.entries(caps).some(([name, value]) =>
     !capabilities.includes(name) || typeof value !== "boolean" || (workspace && value)))) invalid();
   if (tools !== undefined && (!object(tools) || Object.entries(tools).some(([name, level]) =>
-    !controlledTools.includes(name) || !Number.isInteger(level) || level < 0 || level > 2 ||
+    !controlledTools.includes(name) || !Number.isInteger(level) || level < (name === "memory_edit" ? 1 : 0) || level > 2 ||
       (workspace && level < state.platform.tools[name] && level !== state.document.tools?.[name])))) invalid();
   if (skillPins !== undefined && (!workspace || !object(skillPins) || Object.entries(skillPins).some(([name, value]) =>
     !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64 ||

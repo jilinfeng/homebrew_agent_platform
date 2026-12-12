@@ -93,7 +93,7 @@ PC 管理端的「用量与预算」按工作区、月份、运行、模型和�
 
 - Linux x86_64 宿主机继续使用 UID 1000 的 systemd 用户服务、cgroup v2 和 Bubblewrap AppArmor 规则。安装 `fuse2fs`，确认 `mke2fs`、`fusermount3` 和 `/dev/fuse` 可用，在 `/etc/fuse.conf` 启用 `user_allow_other`。每轮 `/output` 使用独立的 4 MiB、64 inode 文件系统。
 - 给宿主监督程序设置 `P3_RUNNER_IMAGE` 为本次发布的沙箱镜像，`P5_WORKSPACE_HOST_ROOT` 为此次部署实际挂载的 `workspace-data` 卷在 Docker 主机上的路径，`P5_ARTIFACT_STAGING_DIR` 为与 `spool/` 同级、由监督账号持有的 `0700` 暂存目录。命名卷路径用 `docker volume inspect` 获取。
-- 有多个 systemd drop-in 时，核对最终生效的镜像和卷路径。重载并启动用户服务后，确认 `spool/ready.json` 的心跳持续更新且包含本次发布对应的聊天协议版本（支持资源配额的版本为 `chatProtocol=5`，登记脚本协议为 `protocol=3`）。开通原入口前，通过本机私有入口验证登录、真实模型聊天、项目文件逐层浏览和预览、产物下载和一次性登记脚本。 [P5 复验与生产记录](../archive/分阶段执行清单.md#v030-生产发布)
+- 有多个 systemd drop-in 时，核对最终生效的镜像和卷路径。重载并启动用户服务后，确认 `spool/ready.json` 的心跳持续更新且包含本次发布对应的聊天协议版本（W6.2 只读记忆快照要求 `chatProtocol=6`，登记脚本协议为 `protocol=3`）。开通原入口前，通过本机私有入口验证登录、真实模型聊天、项目文件逐层浏览和预览、产物下载和一次性登记脚本。 [P5 复验与生产记录](../archive/分阶段执行清单.md#v030-生产发布)
 
 ## 备份、恢复与回滚
 

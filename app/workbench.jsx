@@ -139,7 +139,26 @@ function SearchDialog({ onClose, onSelect, locale, copy, api }) {
   );
 }
 
-function Composer({ draft, inputRef, generating, busy, model, models, modelReady, onModel, thinkingLevel, onThinkingLevel,
+function MemoryRefs({ refs, projectId, locale }) {
+  const [entries, setEntries] = useState([]);
+  const zh = locale === "zh-CN";
+  return <details className="turn-detail" onToggle={async (event) => {
+    if (!event.currentTarget.open) { setEntries([]); return; }
+    const url = "/api/capabilities/memory";
+    const groups = await Promise.all([requestApi(url), ...(projectId ? [requestApi(url + "?projectId=" + projectId)] : [])]).catch(() => []);
+    setEntries(groups.flat());
+  }}>
+    <summary>{zh ? "本轮注入的记忆" : "Memories in context"} · {refs.length}</summary>
+    {refs.map((ref) => {
+      const item = entries.find((m) => m.id === ref.id && m.revision === ref.revision);
+      return <p key={ref.id}>{ref.scope === "project" ? (zh ? "项目" : "Project") : (zh ? "个人" : "Personal")}
+        {" · "}{item?.title ?? (zh ? "原版本不可用" : "Version unavailable")} · v{ref.revision}
+        {item && <small> · {item.summary || item.content}</small>}</p>;
+    })}
+  </details>;
+}
+
+function Composer({ temporary, onTemporary, locale, draft, inputRef, generating, busy, model, models, modelReady, onModel, thinkingLevel, onThinkingLevel,
   approvalMode, onApprovalMode, onDraft, onSend, onStop, copy, skills, skillVersionId, onSkill, skillCopy,
   locationControl, artifactControls,
   images, onImages, onRemoveImage, imageModelReady, visionModel, hasHistoricalImages }) {
@@ -196,6 +215,11 @@ function Composer({ draft, inputRef, generating, busy, model, models, modelReady
         <div className="composer-context">
           <AddArtifact compact {...artifactControls} skillPicker={skillPicker} onImages={() => imagePicker.current.click()} />
           {locationControl}
+          {(onTemporary || temporary) && <button type="button" className="automation-button" disabled={!onTemporary || busy}
+            title={locale === "zh-CN" ? "不读写记忆，聊天记录仍保存" : "No memory access. Chat history is still saved."}
+            aria-pressed={temporary} onClick={() => onTemporary(!temporary)}>
+            {locale === "zh-CN" ? (temporary ? "临时会话 ✓" : "临时会话") : (temporary ? "Temporary ✓" : "Temporary")}
+          </button>}
         </div>
         <div className="composer-actions">
           <WorkbenchPicker allowReselect label={copy.model} value={model} icon={<i className="composer-model-indicator" aria-hidden="true" />}
@@ -508,7 +532,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
   const [inputArtifacts, setInputArtifacts] = useState([]);
   // File objects stay in this signed-in workspace, never in browser storage.
   const draftKey = activeId ?? ("new/" + (newProject?.id ?? ""));
-  const { text: draft = "", images = [], modelChoice } = drafts.get(draftKey) ?? {};
+  const { text: draft = "", images = [], modelChoice, temporary = false } = drafts.get(draftKey) ?? {};
   const visionModel = models.find(([, , configured, imageInput]) => configured && imageInput);
   const manualModel = models.find(([id, , configured]) => id === modelChoice && configured);
   const previousModel = current?.runs.at(-1)?.model;
@@ -521,7 +545,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
     setDrafts((previous) => {
       const next = new Map(previous);
       const value = { ...next.get(draftKey), ...patch };
-      if (value.text || value.images?.length || value.modelChoice) next.set(draftKey, value);
+      if (value.text || value.images?.length || value.modelChoice || value.temporary) next.set(draftKey, value);
       else next.delete(draftKey);
       return next;
     });
@@ -625,7 +649,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
               target: reviewed.args.name ?? reviewed.args.command, outcome: event.approvalOutcome });
             return { ...run, seq, answer: (event.resetOutput?.answer ?? run.answer) + (event.delta ?? ""),
               thinking: (event.resetOutput?.thinking ?? run.thinking ?? "") + (event.thinkingDelta ?? ""),
-              status: event.status || run.status,
+              memoryRefs: event.memoryRefs ?? run.memoryRefs, status: event.status || run.status,
               approvalState: event.status && !activeStatuses.includes(event.status) ? null :
                 event.approval ? "waitingApproval" : event.approvalDecision === "approve" ? "resuming" : run.approvalState,
               approvalDecision: event.approval !== undefined ? null : event.approvalDecision ?? run.approvalDecision,
@@ -755,7 +779,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
       const runId = clientUUID();
       const data = {
         id, runId, model, prompt, locale, skillVersionId: skillVersionId || null, thinkingLevel: thinkingByModel[model],
-        projectId: !activeId ? newProject?.id : undefined,
+        temporary: !activeId ? temporary : undefined, projectId: !activeId ? newProject?.id : undefined,
         artifactIds: inputArtifacts.map(({ id }) => id), approvalMode,
       };
       if (images.length) {
@@ -767,7 +791,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
       } else {
         await api("/api/chat", { data });
       }
-      updateDraft({ text: "", images: [], modelChoice: null });
+      updateDraft({ text: "", images: [], modelChoice: null, temporary: false });
       if (selection.current === selectionAtSend) {
         if (!activeId) {
           setActiveId(id);
@@ -888,7 +912,8 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
     addImages([file]);
     if (drawer.open) closeArtifact();
   } : null;
-  const composer = <Composer draft={draft} inputRef={inputRef} generating={Boolean(activeRun)}
+  const composer = <Composer locale={locale} temporary={activeId ? !!current?.temporary : temporary}
+    onTemporary={activeId ? null : (temporary) => updateDraft({ temporary })} draft={draft} inputRef={inputRef} generating={Boolean(activeRun)}
     locationControl={locationControl}
     busy={busy} model={model} models={models} modelReady={modelReady} onModel={(modelChoice) => updateDraft({ modelChoice })}
     artifactControls={artifactControls}
@@ -980,6 +1005,7 @@ function PersonalWorkbench({ workspaceId, chatSandbox, locale, toggleLanguage, e
                             } } : markdownComponents}>{run.answer}</ReactMarkdown></div>}
                           {!run.approval && !run.answer && !run.thinking && activeStatuses.includes(run.status) && <span className="generating-label" role="status">{copy.generating}</span>}
                           {run.artifacts?.length > 0 && <ArtifactCards artifacts={run.artifacts} locale={locale} onPreview={showArtifact} />}
+                          {run.memoryRefs?.length > 0 && <MemoryRefs refs={run.memoryRefs} projectId={current.projectId} locale={locale} />}
                           {run.usage && <TurnUsage usage={run.usage} locale={locale} copy={copy} />}
                         </div>
                       </div>

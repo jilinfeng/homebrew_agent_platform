@@ -94,10 +94,11 @@ export function createUsageMeter(client, kind, run) {
     } };
   }
 
-  function modelStream(stream, model, context, options, authorize) {
+  function modelStream(stream, model, context, options, authorize, prepareContext) {
     return lazyStream(model, async () => {
       const signal = options?.signal;
       signal?.throwIfAborted();
+      if (prepareContext) context = await prepareContext(context, model);
       const inputEstimate = tokenEstimate(context, model);
       const ticket = await reserve("model", randomUUID(), null, inputEstimate, options?.maxTokens ?? model.maxTokens);
       return (async function* () {

@@ -1,3 +1,4 @@
+import { memorySettings, updateMemorySettings } from "../../../../src/capabilities/memory-settings.js";
 import { RequestError, uuid } from "../../../../src/workbench/request.js";
 import { json, requestJson, workbenchHandler } from "../../../../src/workbench/http.js";
 import { importSkill, listSkills, skillAttachment, toggleSkill } from "../../../../src/capabilities/skills.js";
@@ -14,6 +15,7 @@ export const GET = workbenchHandler(async (request, workspaceId, { parts = [] })
     return json({ skills: await listSkills(workspaceId, config), scripts: await scriptSettings(), modelOptions: await workbenchModelOptions(config) });
   }
   const [resource, id, action] = parts;
+  if (parts.length === 1 && resource === "memory-settings") return json(await memorySettings(workspaceId));
   if (parts.length === 1 && resource === "memory") return json(await listMemories(workspaceId, new URL(request.url).searchParams.get("projectId")));
   if (parts.length === 1 && resource === "context7") return json(await context7Settings(workspaceId));
   if (parts.length === 3 && resource === "skills" && uuid.test(id) && action === "attachment") {
@@ -43,6 +45,7 @@ export const POST = workbenchHandler(async (request, workspaceId, { parts = [] }
 
 export const PATCH = workbenchHandler(async (request, workspaceId, { parts = [] }) => {
   const [resource, id] = parts;
+  if (parts.length === 1 && resource === "memory-settings") return json(await updateMemorySettings(workspaceId, await requestJson(request)));
   if (parts.length === 2 && resource === "skills") {
     await toggleSkill(workspaceId, id, (await requestJson(request, 200))?.enabled);
     return json({ ok: true });

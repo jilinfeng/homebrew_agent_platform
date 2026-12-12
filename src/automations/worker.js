@@ -1,3 +1,4 @@
+import { prepareMemory } from "../capabilities/memory-runtime.js";
 import { randomUUID } from "node:crypto";
 import { database, scopedLockedConnection, transaction, withDatabaseScope } from "../database/client.js";
 import { reserveExecution } from "../resources/limits.js";
@@ -84,7 +85,10 @@ async function generate(client, run, signal) {
         () => draftScript(run, controller.signal, deadline), { signal: controller.signal });
     } else {
       const model = await workspaceModel(run, undefined, config);
+      const memory = await prepareMemory(run, run.topic, false);
+      memory.bind?.(model.profile);
       const capabilities = await runCapabilities(run.workspace_id, run.topic, run.skill_version_id, config, run.config_snapshot);
+      capabilities.tools.push(...memory.tools);
       await recordRunConfig(client, "p2_runs", run, config, {
         ...model, model: run.model, skillVersion: capabilities.skill?.id, context7Credential: capabilities.context7Credential,
       });
