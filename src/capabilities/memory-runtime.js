@@ -105,7 +105,7 @@ async function loadMemory(run, topic, writable) {
   const settings = await memorySettings(workspace);
   if (!settings.enabled || settings.excluded.includes(run.project_id) || !settings.models.includes(run.model)) return disabled;
   const items = await recallScope(workspace, run.project_id);
-  const managing = /(?:搜索|查询|列出|管理|编辑|修改|查看|删除|写入|保存).{0,8}记忆|请记住|(?:search|list|edit|manage|show|delete).{0,12}memor(?:y|ies)/iu.test(topic);
+  const managing = /(?:搜索|查询|列出|管理|编辑|修改|查看|删除|写入|保存).{0,8}记忆|请记住|\b(?:search|list|edit|manage|show|delete)\b[\w ]{1,12}\bmemor(?:y|ies)\b/iu.test(topic);
   const overrides = writable && !managing && /(?:这次|本次|临时|this time).{0,40}(?:改为|改成|换成|instead)/iu.test(topic);
   const selection = memorySelection(overrides ? [] : items, topic);
   if (run.project_id) selection.files.project ??= {};

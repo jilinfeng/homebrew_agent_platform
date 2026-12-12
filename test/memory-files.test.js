@@ -72,8 +72,9 @@ test("chat prompt recalls personal and current project memories only", async (t)
     const result = await memory.tools.find((t) => t.name === name).execute("test", args);
     return JSON.parse(result.content[0].text);
   });
-  for (const managing of [false, true]) {
-    const memory = await load(project, true, managing ? "查看周报记忆" : "周报");
+  for (const [topic, managing] of [["周报", false], ['"memory_search","memory_read"', false],
+    ["查看周报记忆", true], ["Search my memories", true]]) {
+    const memory = await load(project, true, topic);
     for (let i = 0; i < 3; i++) {
       const search = await invoke(memory, "memory_search", { query: "周报" });
       assert.equal(Array.isArray(search), managing || i === 0);
