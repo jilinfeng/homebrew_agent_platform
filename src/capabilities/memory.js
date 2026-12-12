@@ -27,7 +27,7 @@ async function scopeFiles(client, workspace, projectId, visibleOnly = false) {
     throw new RequestError("notFound", 404);
   }
   const { rows } = await client.query(`
-    SELECT id, kind, revision, locked, hash, stage, deadline, evidence, standing,
+    SELECT id, kind, revision, locked, hash, stage, deadline, evidence, standing, explicit_evidence AS "explicitEvidence",
       supported_at AS "supportedAt",previous_hash AS "previousHash",deadline<=now() AS expired,
       previous_hash IS NOT NULL AND undo_until>now() AS "canUndo", source_run AS "sourceRun", project_id AS "projectId", updated_at AS "updatedAt"
     FROM p3_memories WHERE workspace_id=$1 AND project_id IS NOT DISTINCT FROM $2
@@ -119,12 +119,14 @@ async function changeMemory(workspace, id, input, action, authorize, learned = n
         AND s.project_id IS NOT DISTINCT FROM $3 AND r.status='completed' AND NOT s.temporary
         AND NOT EXISTS(SELECT FROM p2_runs a WHERE a.execution_id=r.id)`, [workspace, ids, projectId]);
       if (rows.length !== ids.length) return null;
-      life = lifecycle(input.kind, rows, learned.explicit, same ? old : null);
+      const explicit = new Set([...learned.explicitRuns, ...(same ? old.explicitEvidence : [])]);
+      for (const row of rows) row.explicit = explicit.has(row.id);
+      life = lifecycle(input.kind, rows, same ? old : null);
       if (!life) return null;
       if (same) {
         await client.query(`UPDATE p3_memories SET stage=$2,standing=$3,deadline=$4,
-          evidence=$5,supported_at=$6,source_run=$7 WHERE id=$1`,
-        [id, life.stage, life.standing, life.deadline, life.evidence, life.supportedAt, life.sourceRun]);
+          evidence=$5,supported_at=$6,source_run=$7,explicit_evidence=$8 WHERE id=$1`,
+        [id, life.stage, life.standing, life.deadline, life.evidence, life.supportedAt, life.sourceRun, life.explicitEvidence]);
         return { ok: true };
       }
       if (old && (!learned.explicit || life.supportedAt <= old.supportedAt)) return null;
@@ -148,15 +150,15 @@ async function changeMemory(workspace, id, input, action, authorize, learned = n
     const { rows: [saved] } = await client.query(id ? `
       UPDATE p3_memories SET source_run=$7, kind=$3, locked=$4, hash=$5, revision=$6, updated_at=clock_timestamp(),
         previous_hash=CASE WHEN $8 THEN hash END, undo_until=CASE WHEN $8 THEN now()+interval '30 days' END,
-        stage='long',deadline=NULL,standing=false,evidence='{}',supported_at=NULL
+        stage='long',deadline=NULL,standing=false,evidence='{}',explicit_evidence='{}',supported_at=NULL
       WHERE workspace_id=$1 AND id=$2 RETURNING updated_at AS "updatedAt"` : `
       INSERT INTO p3_memories(workspace_id,id,kind,locked,hash,revision,source_run,project_id)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING updated_at AS "updatedAt"`,
     [...params, id ? retain : projectId]);
     if (!saved) throw new RequestError("memoryConflict", 409);
     if (life) await client.query(`UPDATE p3_memories SET stage=$2,standing=$3,deadline=$4,
-      evidence=$5,supported_at=$6 WHERE id=$1`,
-    [item.id, life.stage, life.standing, life.deadline, life.evidence, life.supportedAt]);
+      evidence=$5,supported_at=$6,explicit_evidence=$7 WHERE id=$1`,
+    [item.id, life.stage, life.standing, life.deadline, life.evidence, life.supportedAt, life.explicitEvidence]);
     return { ...item, ...saved, stage: life?.stage ?? "long" };
   });
   if (result) await reconcile(workspace, projectId);

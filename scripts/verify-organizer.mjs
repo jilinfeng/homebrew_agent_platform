@@ -150,12 +150,43 @@ try {
   assert.equal(await find("输出格式"), undefined);
   await assert.rejects(readFile(file), { code: "ENOENT" });
   assert.equal(calls.length, 5);
+  // More due scopes than one scan can visit. The last one must get a turn
+  // without advancing time or losing the earlier candidates.
+  const waiting = [];
+  for (let i = 0; i < 32; i++) {
+    const projectId = randomUUID();
+    const chat = randomUUID();
+    await admin.query("INSERT INTO p5_projects(id,workspace_id,name) VALUES($1,$2,$3)", [projectId,w,"idle-"+i]);
+    await admin.query("INSERT INTO p1_sessions(id,workspace_id,title,project_id) VALUES($1,$2,'idle',$3)", [chat,w,projectId]);
+    waiting.push(await turn("请用列表输出", chat));
+  }
+  const explicit = await turn("以后回答简洁");
+  const weakChat = randomUUID();
+  await admin.query("INSERT INTO p1_sessions(id,workspace_id,title) VALUES($1,$2,'style')", [weakChat,w]);
+  const weak = await turn("请回答简洁", weakChat);
+  await expire();
+  await check();
+  assert.equal(calls.length, 5);
+  assert.equal((await admin.query("SELECT FROM memory_pending WHERE candidate")).rowCount, 32);
+  assert.equal(await check(), "sent");
+  assert.equal((await admin.query("DELETE FROM memory_pending WHERE candidate AND run_id=ANY($1)", [waiting])).rowCount, 32);
+  const style = await find("回答风格");
+  assert.deepEqual(style.explicitEvidence, [explicit]);
+  assert.ok((await recalled()).some((m) => m.id === style.id));
+  await admin.query("DELETE FROM p1_runs WHERE id=$1", [explicit]);
+  const revoked = await find("回答风格");
+  assert.deepEqual(revoked.evidence, [weak]);
+  assert.equal(revoked.standing, false);
+  assert.equal(revoked.expired, true);
+  assert.ok(!(await recalled()).some((m) => m.id === style.id));
+  console.log("Scope rotation and immediate revocation of the sole explicit source passed");
+
   beforeReply = () => admin.query("INSERT INTO memory_blocks(workspace_id,topic,permanent) VALUES($1,$2,false)",
     [w, memoryTopic(null, "")]);
   await turn("以后默认用表格输出");
   await expire();
   await check();
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
   assert.equal(await find("输出格式"), undefined, "a cleared scope must reject an in-flight result");
   beforeReply = null;
   console.log("W6.4 evidence, correction, undo, lock, promotion, revoked source, expiry, archive and purge passed");

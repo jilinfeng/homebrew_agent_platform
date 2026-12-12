@@ -47,6 +47,9 @@ function forbidden(blocks, project, item, created) {
 
 async function organize({ workspace, project }, signal) {
   const db = database();
+  // Rotate only scopes we actually visit, including idle or uncorroborated ones.
+  await db.query(`UPDATE memory_pending SET checked_at=clock_timestamp()
+    WHERE project_id IS NOT DISTINCT FROM $1 AND due<=now()`, [project]);
   const { version, organizer: model } = await memorySettings(workspace);
   if (!await consent(db, workspace, project, version)) return;
   const rows = await ready(db, project, version);
@@ -97,6 +100,7 @@ async function organize({ workspace, project }, signal) {
       continue;
     }
     const entry = group.find((m) => m.explicit) ?? group[0];
+    entry.explicitRuns = group.filter((m) => m.explicit).map((m) => m.run);
     entry.runs = group.map((m) => m.run);
     if (entry.same) {
       // Already validated content needs no inference to record a new supporting session.
