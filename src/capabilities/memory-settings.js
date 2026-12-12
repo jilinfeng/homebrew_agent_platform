@@ -17,6 +17,11 @@ export function organizerModel() {
   return ["deepseek", "qwen"].includes(name) ? name : null;
 }
 
+export function organizerTarget() {
+  const model = organizerModel();
+  return model ? `${model}:${memoryEndpoint(model)}` : null;
+}
+
 export async function memorySettings(workspace, client = database()) {
   const { rows: [row] } = await client.query(`SELECT enabled,version,endpoints,organizer,
     ARRAY(SELECT id FROM p5_projects p WHERE p.workspace_id=$1 AND p.id=ANY(s.excluded)) AS excluded

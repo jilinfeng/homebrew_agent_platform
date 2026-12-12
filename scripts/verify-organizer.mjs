@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
-import { rawDatabase, withDatabaseScope } from "../src/database/client.js";
+import { appendRunEvent } from "../src/workbench/chat/chats.js";
+import { database, rawDatabase, withDatabaseScope } from "../src/database/client.js";
 import { listMemories, manageMemory, memoryTopic, recallScope } from "../src/capabilities/memory.js";
 import { checkMemories, maintainMemories } from "../src/capabilities/memory-organizer.js";
-import { memoryEndpoint } from "../src/capabilities/memory-settings.js";
+import { memoryEndpoint, organizerTarget } from "../src/capabilities/memory-settings.js";
 
 assert.equal(process.env.PGDATABASE, "p5_ci");
 assert.equal(process.env.PGHOST, "127.0.0.1");
@@ -29,11 +30,19 @@ globalThis.fetch = async (url, options) => {
   await beforeReply?.();
   return Response.json({ choices: [{ message: { content: '{"keep":["u1"]}' } }], usage: { total_tokens: 411 } });
 };
-async function turn(prompt, chat = session) {
+async function submit(prompt, chat = session) {
   const id = randomUUID();
-  await admin.query(`INSERT INTO p1_runs(id,workspace_id,session_id,model,locale,prompt)
-    VALUES($1,$2,$3,'qwen','zh-CN',$4)`, [id, w, chat, prompt]);
-  await admin.query("UPDATE p1_runs SET status='completed' WHERE id=$1", [id]);
+  await admin.query(`INSERT INTO p1_runs(id,workspace_id,session_id,model,locale,prompt,organizer_target)
+    VALUES($1,$2,$3,'qwen','zh-CN',$4,$5)`, [id, w, chat, prompt, organizerTarget()]);
+  return id;
+}
+async function finish(id) {
+  await withDatabaseScope({ workspaceId: w }, () =>
+    appendRunEvent(database(), id, { status: "completed" }, { status: "completed" }));
+}
+async function turn(prompt, chat) {
+  const id = await submit(prompt, chat);
+  await finish(id);
   return id;
 }
 async function age() {
@@ -46,6 +55,23 @@ try {
   await admin.query("INSERT INTO memory_settings(workspace_id,endpoints,organizer) VALUES($1,$2,'qwen')",
     [w, { qwen: memoryEndpoint("qwen") }]);
   await turn("以后默认用英文回复", temp);
+  const pending = async () => (await admin.query("SELECT FROM memory_pending WHERE workspace_id=$1", [w])).rowCount;
+  const english = "以后默认用英文回复";
+  for (const model of ["", "deepseek"]) {
+    const startedBefore = await submit(english);
+    process.env.MEMORY_ORGANIZER_MODEL = model;
+    await finish(startedBefore);
+    await turn(english);
+    const startedDuring = await submit(english);
+    process.env.MEMORY_ORGANIZER_MODEL = "qwen";
+    await finish(startedDuring);
+    assert.equal(await pending(), 0);
+  }
+  const originalUrl = process.env.QWEN_BASE_URL;
+  process.env.QWEN_BASE_URL = "http://127.0.0.1:8001/v1";
+  await turn(english);
+  process.env.QWEN_BASE_URL = originalUrl;
+  assert.equal(await pending(), 0);
   await turn("你好");
   await age();
   await check();

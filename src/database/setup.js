@@ -189,6 +189,9 @@ try {
       if (!applied.has("memory-organizer.sql")) {
         await applyMigration(client, "memory-organizer.sql", "./migrations/memory-organizer.sql");
       }
+      if (!applied.has("memory-organizer-target.sql")) {
+        await applyMigration(client, "memory-organizer-target.sql", "./migrations/memory-organizer-target.sql");
+      }
       if (!applied.has("memory-lifecycle.sql")) {
         await applyMigration(client, "memory-lifecycle.sql", "./migrations/memory-lifecycle.sql");
       }

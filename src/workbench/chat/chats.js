@@ -2,6 +2,7 @@ import { queueErrors, queueLimit, recordResourceDenial } from "../../resources/l
 import { database, transaction } from "../../database/client.js";
 import { requireModel, runtimeConfig } from "../../config/runtime.js";
 import { budgetLimitErrors } from "../../usage/limits.js";
+import { organizerTarget } from "../../capabilities/memory-settings.js";
 import { checkedSkillVersion } from "../../capabilities/skills.js";
 import { RequestError } from "../request.js";
 import { allowGrowth, lockStorage } from "../../resources/storage.js";
@@ -141,10 +142,10 @@ export async function createRun(workspaceId, { id, runId, model, locale, prompt,
       await checkProjectRoot(project, id);
     }
     const inserted = await client.query(`
-      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id, workspace_id, thinking_level, input_artifacts, approval_mode)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      INSERT INTO p1_runs(id, session_id, model, locale, prompt, skill_version_id, workspace_id, thinking_level, input_artifacts, approval_mode, organizer_target)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       ON CONFLICT (id) DO NOTHING`,
-    [runId, id, model, locale, prompt, skill, workspaceId, thinkingLevel ?? null, options.artifactIds, approvalMode]);
+    [runId, id, model, locale, prompt, skill, workspaceId, thinkingLevel ?? null, options.artifactIds, approvalMode, organizerTarget()]);
     if (!inserted.rowCount) throw new RequestError("notFound", 404);
     await client.query("UPDATE p1_sessions SET updated_at = clock_timestamp() WHERE id = $1", [id]);
     if (plan) await publishImageFiles(plan, root, (records) => storeChatImages(client, workspaceId, runId, records));
@@ -181,7 +182,8 @@ export async function appendRunEvent(client, runId, payload, { status, error, un
   const { rows: [run] } = await client.query(`
     WITH changed AS (
       UPDATE p1_runs SET seq = seq + 1, answer = coalesce($9, answer) || $2, thinking = coalesce($10, thinking) || $3,
-        usage = coalesce($4, usage), status = coalesce($5, status), error = coalesce($6, error)
+        usage = coalesce($4, usage), status = coalesce($5, status), error = coalesce($6, error),
+        organizer_finished_target = $11
       WHERE id = $1 AND status IN ('queued', 'running')
         AND (NOT $8 OR NOT cancel_requested)
       RETURNING id, seq, workspace_id
@@ -190,7 +192,7 @@ export async function appendRunEvent(client, runId, payload, { status, error, un
     SELECT id, seq, $7, workspace_id FROM changed RETURNING seq`,
   [runId, payload.delta ?? "", payload.thinkingDelta ?? "", payload.usage ?? null,
     status ?? null, error ?? null, JSON.stringify(payload), unlessCancelled,
-    payload.resetOutput?.answer ?? null, payload.resetOutput?.thinking ?? null]);
+    payload.resetOutput?.answer ?? null, payload.resetOutput?.thinking ?? null, status === "completed" ? organizerTarget() : null]);
   if (!run && !unlessCancelled) throw new Error("Cannot append to inactive run");
   return Boolean(run);
 }
